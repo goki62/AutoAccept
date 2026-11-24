@@ -193,17 +193,19 @@ namespace AutoAccept
             {
                 c = Theme.Amber;
                 double left = Math.Max(0, (st.PendingDue - DateTime.UtcNow).TotalSeconds);
+                if (st.PendingCount > 1)
+                    return "Accepting " + st.PendingCount + " prompts · next in " + left.ToString("0.0") + "s";
                 return "Accepting “" + st.PendingLabel + "” in " + st.PendingProcess + " · " + left.ToString("0.0") + "s";
             }
             if (st.DecisionText != null)
             {
                 c = Theme.Blue;
-                return "Copilot asks: " + st.DecisionText + "  › open";
+                return "Copilot asks" + Widget.Count(st.DecisionCount + st.HeldCount) + ": " + st.DecisionText + "  › open";
             }
             if (st.BlockedReason != null)
             {
                 c = Theme.Orange;
-                return "Needs you: “" + st.BlockedReason + "” in " + st.BlockedProcess + "  › open";
+                return "Needs you" + Widget.Count(st.HeldCount) + ": “" + st.BlockedReason + "” in " + st.BlockedProcess + "  › open";
             }
             if (st.NeedsRestore != null)
             {

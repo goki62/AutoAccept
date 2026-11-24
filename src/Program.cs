@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("AutoAccept")]
 [assembly: AssemblyProduct("AutoAccept")]
 [assembly: AssemblyDescription("Presses Allow on IDE / Copilot permission prompts; leaves risky commands and decisions to you.")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace AutoAccept
 {
@@ -22,6 +22,7 @@ namespace AutoAccept
             "AutoAccept.exe --settings       open the settings window\n" +
             "AutoAccept.exe --history        open the history window\n" +
             "AutoAccept.exe --quit           stop the running copy\n" +
+            "AutoAccept.exe --skip           skip the prompts counting down right now\n" +
             "AutoAccept.exe --scan [file]    list every button it can see and what it would do (no clicking)\n" +
             "AutoAccept.exe --config <file>  use another settings file\n";
 
@@ -43,6 +44,7 @@ namespace AutoAccept
                 else if (a == "--settings") command = "settings";
                 else if (a == "--history") command = "history";
                 else if (a == "--quit") command = "quit";
+                else if (a == "--skip") command = "skip";
                 else if (a == "--help" || a == "-h" || a == "/?") { MessageBox.Show(Usage, "AutoAccept"); return 0; }
             }
 
@@ -68,11 +70,11 @@ namespace AutoAccept
                 if (instance == null)
                 {
                     // Already running: hand the request to that copy.
-                    if (!SingleInstance.Signal(files.InstanceName, command) && command != "quit")
+                    if (!SingleInstance.Signal(files.InstanceName, command) && command != "quit" && command != "skip")
                         MessageBox.Show("AutoAccept is already running.\nLook for the card in the bottom-right corner or the tray icon.", "AutoAccept");
                     return 0;
                 }
-                if (command == "quit") return 0;   // nothing was running
+                if (command == "quit" || command == "skip") return 0;   // nothing was running
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);

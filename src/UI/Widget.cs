@@ -50,7 +50,8 @@ namespace AutoAccept
         string lastSig = "", tipText = "";
         DateTime lastTopmost = DateTime.MinValue;
         bool hotkeyOk;
-        int lastBlockSeq, lastDecisionSeq;
+        int lastAlertSeq;
+        IntPtr balloonHwnd;   // the IDE window the last notification was about
 
         public Widget(Scanner scanner, Config config, AppFiles files, bool quietStart)
         {
@@ -90,7 +91,11 @@ namespace AutoAccept
                 if (!Visible) { Show(); lastTopmost = DateTime.MinValue; }
                 TogglePanel();
             };
-            tray.BalloonTipClicked += delegate { FocusAttentionWindow(); };
+            tray.BalloonTipClicked += delegate
+            {
+                if (balloonHwnd != IntPtr.Zero && Native.IsWindow(balloonHwnd)) Native.BringToFront(balloonHwnd);
+                else FocusAttentionWindow();
+            };
             tray.Visible = true;
 
             uiTimer.Interval = 50;
@@ -136,6 +141,7 @@ namespace AutoAccept
         void RunCommand(string cmd)
         {
             if (cmd == "quit") { Quit(); return; }
+            if (cmd == "skip") { scanner.RequestSkip(); return; }
             if (!Visible) { Show(); lastTopmost = DateTime.MinValue; }
             if (cmd == "settings") OpenSettings();
             else if (cmd == "history") OpenHistory();
@@ -351,16 +357,17 @@ namespace AutoAccept
         }
 
         /// <summary>Notification + optional sound + flashing the IDE's taskbar button.</summary>
-        void Alert(string title, string text, ToolTipIcon icon)
+        void Alert(string title, string text, ToolTipIcon icon, IntPtr hwnd)
         {
             if (text.Length > 240) text = text.Substring(0, 239) + "…";
+            balloonHwnd = hwnd;
             tray.ShowBalloonTip(8000, title, text + "\nClick here or the card to open it.", icon);
             if (config.NotifySound)
             {
                 if (icon == ToolTipIcon.Warning) System.Media.SystemSounds.Exclamation.Play();
                 else System.Media.SystemSounds.Asterisk.Play();
             }
-            if (config.FlashTaskbar) Native.FlashUntilFocused(st.AttentionHwnd);
+            if (config.FlashTaskbar && hwnd != IntPtr.Zero) Native.FlashUntilFocused(hwnd);
         }
 
         public void TogglePanel()
@@ -400,7 +407,7 @@ namespace AutoAccept
             menu = new ContextMenuStrip();
             menu.Items.Add("Open AutoAccept", null, delegate { if (!Visible) Show(); TogglePanel(); });
             miPause = new ToolStripMenuItem("Pause", null, delegate { scanner.SetEnabled(!scanner.Enabled); });
-            miSkip = new ToolStripMenuItem("Skip current prompt", null, delegate { scanner.RequestSkip(); });
+            miSkip = new ToolStripMenuItem("Skip the countdown", null, delegate { scanner.RequestSkip(); });
             menu.Items.Add(miPause);
             menu.Items.Add(miSkip);
             menu.Items.Add(new ToolStripSeparator());
@@ -427,6 +434,7 @@ namespace AutoAccept
                 miPause.Text = on ? "Pause" : "Resume";
                 miPause.ShortcutKeyDisplayString = hotkeyOk ? config.Hotkey : "";
                 miSkip.Enabled = st.HasPending;
+                miSkip.Text = st.PendingCount > 1 ? "Skip the " + st.PendingCount + " countdowns" : "Skip the countdown";
                 miStartup.Checked = Startup.IsEnabled();
                 miHide.Text = Visible ? "Hide widget (keep running in the tray)" : "Show widget";
             };
@@ -575,19 +583,15 @@ namespace AutoAccept
                 Invalidate();
             }
 
-            if (st.DecisionSeq != lastDecisionSeq)
+            if (st.AlertSeq != lastAlertSeq)
             {
-                lastDecisionSeq = st.DecisionSeq;
-                if (st.DecisionText != null)
-                    Alert("Copilot needs your decision", st.DecisionProcess + ": " + st.DecisionText, ToolTipIcon.Info);
-            }
-            if (st.BlockSeq != lastBlockSeq)
-            {
-                lastBlockSeq = st.BlockSeq;
-                if (st.BlockedReason != null)
+                lastAlertSeq = st.AlertSeq;
+                if (st.AlertIsDecision)
+                    Alert("Copilot needs your decision", st.AlertProcess + ": " + st.AlertText, ToolTipIcon.Info, st.AlertHwnd);
+                else
                     Alert("AutoAccept: your turn",
-                        st.BlockedProcess + " wants to run something matching “" + st.BlockedReason +
-                        "”. It was not auto-accepted, so please answer it yourself.", ToolTipIcon.Warning);
+                        st.AlertProcess + " wants to run something matching “" + st.AlertText +
+                        "”. It was not auto-accepted, so please answer it yourself.", ToolTipIcon.Warning, st.AlertHwnd);
             }
 
             if (st.Enabled != trayShowsOn)
@@ -624,18 +628,20 @@ namespace AutoAccept
                 double left = Math.Max(0, (st.PendingDue - now).TotalMilliseconds);
                 progress = total <= 0 ? 1 : 1 - left / total;
                 string label = st.PendingLabel.Length > 22 ? st.PendingLabel.Substring(0, 21) + "…" : st.PendingLabel;
+                if (st.PendingCount > 1)
+                    return st.PendingCount + " prompts · " + (left / 1000).ToString("0.0") + "s · click to skip all";
                 return "“" + label + "” in " + st.PendingProcess + " · " +
                        (left / 1000).ToString("0.0") + "s · click to skip";
             }
             if (st.DecisionText != null)
             {
                 dot = Theme.Blue;
-                return "Copilot asks: " + st.DecisionText + " · click to open";
+                return "Copilot asks" + Count(st.DecisionCount + st.HeldCount) + ": " + st.DecisionText + " · click to open";
             }
             if (st.BlockedReason != null)
             {
                 dot = Theme.Orange;
-                return "Needs you: “" + st.BlockedReason + "” in " + st.BlockedProcess + " · click to open";
+                return "Needs you" + Count(st.HeldCount) + ": “" + st.BlockedReason + "” in " + st.BlockedProcess + " · click to open";
             }
             if (st.Error != null && (now - st.ErrorAt).TotalSeconds < 6)
             {
@@ -652,7 +658,13 @@ namespace AutoAccept
                 return st.NeedsRestore;
             }
             if (st.WindowsWatched == 0) return "Waiting for VS Code / your IDE";
-            return "Watching " + st.WatchedNames;
+            return "Watching " + st.WatchedNames + (st.WindowsWatched > 1 ? " · " + st.WindowsWatched + " windows" : "");
+        }
+
+        /// <summary>" (3)" when more than one thing waits for the user.</summary>
+        internal static string Count(int n)
+        {
+            return n > 1 ? " (" + n + ")" : "";
         }
 
         protected override void OnPaint(PaintEventArgs e)

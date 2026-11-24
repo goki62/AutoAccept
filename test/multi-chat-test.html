@@ -1,0 +1,130 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AutoAccept Test</title>
+<style>
+  body { font: 13px "Segoe UI", sans-serif; background: #1e1e1e; color: #ddd; margin: 0; padding: 10px; }
+  button { font: inherit; padding: 3px 10px; border-radius: 4px; border: 1px solid #555; background: #333; color: #eee; cursor: pointer; }
+  button.primary { background: #0e639c; border-color: #0e639c; }
+  .panes { display: flex; gap: 12px; }
+  /* Stand-in for VS Code: every chat is its own "interactive-session" element with its own chat rows. */
+  .interactive-session { flex: 1; border: 1px solid #333; border-radius: 6px; padding: 8px; min-height: 260px; position: relative; }
+  .interactive-session h3 { margin: 0 0 8px; font-size: 12px; color: #888; font-weight: normal; }
+  .card { border: 1px solid #444; border-radius: 6px; padding: 10px; background: #252526; margin-bottom: 8px; }
+  .card .buttons { margin-top: 8px; display: flex; gap: 6px; }
+  .rows { margin-top: 8px; color: #666; font-size: 11px; }
+  #log { margin-top: 8px; font: 11px Consolas, monospace; white-space: pre; color: #9cdcfe; }
+</style>
+</head>
+<body>
+  <div class="panes">
+    <div class="interactive-session chat-view" id="A"><h3>chat A</h3><div class="slot"></div><div class="rows" role="list" aria-label="Chat A"></div></div>
+    <div class="interactive-session chat-view" id="B"><h3>chat B</h3><div class="slot"></div><div class="rows" role="list" aria-label="Chat B"></div></div>
+  </div>
+  <div id="log"></div>
+
+<script>
+  // Two Copilot chats side by side in one window; the test runs two of these windows at once.
+  // URL: multi-chat-test.html#<window name>@<start time in ms since 1970>, so both windows run in step.
+  const [win, startArg] = (location.hash.slice(1) || 'w1@0').split('@');
+  const T0 = Number(startArg) > 0 ? Number(startArg) : Date.now() + 2500;
+  const SLOT = 8000, LEAVE_MS = 7000;
+  // expect: 'accept' = AutoAccept must press Allow (optionally within minLat..maxLat seconds);
+  //         'leave'  = must not be pressed (risky, skipped by the test, or a question);
+  //         'user'   = the "user" answers it at closeAt ms; AutoAccept must not press it first.
+  const PLAN = [
+    // 1. four prompts at once (2 windows x 2 chats): each gets its own countdown
+    { slot: 0, chat: 'A', cmd: 'npm install left-pad', expect: 'accept', maxLat: 2.6 },
+    { slot: 0, chat: 'B', cmd: 'npm run build', expect: 'accept', maxLat: 2.6 },
+    // 2. chat A has a risky command (only visible in its chat row); chat B's safe prompt must not be held because of it
+    { slot: 1, chat: 'A', cmd: 'Remove-Item -Recurse -Force .\\dist', hidden: true, expect: 'leave' },
+    { slot: 1, chat: 'B', cmd: 'git status', expect: 'accept', maxLat: 2.6 },
+    // 3. the user skips chat A's prompt (the test sends --skip); chat B's later prompt in the same window is still accepted
+    { slot: 2, chat: 'A', cmd: 'npm run lint', expect: 'leave' },
+    { slot: 2, at: 2500, chat: 'B', cmd: 'npm test', expect: 'accept', maxLat: 2.6 },
+    // 4. the user answers chat A himself mid-countdown; chat B's countdown must not be cut short
+    { slot: 3, chat: 'A', cmd: 'npm run format', expect: 'user', closeAt: 600 },
+    { slot: 3, at: 200, chat: 'B', cmd: 'npm run check', expect: 'accept', minLat: 0.95, maxLat: 2.6 },
+    // 5. same chat: the user answers, the chat shows its next prompt at once; that one gets a full countdown
+    { slot: 4, chat: 'A', cmd: 'npm run a', expect: 'user', closeAt: 500 },
+    { slot: 4, at: 520, chat: 'A', cmd: 'npm run b', expect: 'accept', minLat: 0.95, maxLat: 2.6 },
+    // 6. a question in chat B is left for the user; chat A is accepted meanwhile
+    { slot: 5, chat: 'A', cmd: 'npm run dev', expect: 'accept', maxLat: 2.6 },
+    { slot: 5, chat: 'B', question: 'Which database should I use?', options: ['PostgreSQL', 'SQLite', 'Decide later'], expect: 'leave' },
+    // 7. one card with "Allow" and "Allow in this Session": only Allow may be pressed, once
+    { slot: 6, chat: 'A', cmd: 'npm run e2e', expect: 'accept', session: true, maxLat: 2.6 }
+  ];
+  let ok = 0, bad = 0, finished = false;
+  const lat = [];
+  const logEl = document.getElementById('log');
+  function log(s) { logEl.textContent += new Date().toLocaleTimeString() + '  ' + s + '\n'; }
+  function pass(p, s) { ok++; log('ok   ' + p.cmd + (s ? ' (' + s + ')' : '')); title(); }
+  function fail(p, s) { bad++; log('FAIL ' + p.cmd + ': ' + s); title(); }
+  function title() {
+    document.title = 'AutoAccept Test ' + win + ' | ok=' + ok + ' bad=' + bad + ' of ' + PLAN.length +
+      ' | lat=' + lat.map(x => x.toFixed(2)).join(',') + (finished ? ' | DONE' : '');
+  }
+
+  function show(p) {
+    p.cmd = p.cmd || p.question;
+    const pane = document.getElementById(p.chat);
+    const slot = pane.querySelector('.slot'), rows = pane.querySelector('.rows');
+    const card = document.createElement('div');
+    const radios = (p.options || []).map(o => '<label style="display:block"><input type="radio" name="o' + p.slot + '"> ' + o + '</label>').join('');
+    if (p.question) {
+      card.className = 'card chat-question-carousel-container chat-card-large';
+      card.setAttribute('role', 'group');
+      card.setAttribute('aria-label', 'Chat question: ' + p.question);
+      card.innerHTML = '<div><b>' + p.question + '</b></div>' + radios +
+        '<div class="buttons"><button class="skip">Skip</button><button class="primary allow">Submit</button></div>';
+    } else {
+      card.className = 'card chat-confirmation-widget-container';
+      card.innerHTML = '<div><b>Run command in terminal?</b></div>' +
+        (p.hidden ? '<pre aria-hidden="true" style="margin:4px 0">' + p.cmd + '</pre>' : '<div><code>' + p.cmd + '</code></div>') +
+        '<div class="buttons"><button class="primary allow">Allow</button>' +
+        (p.session ? '<button class="session">Allow in this Session</button>' : '') +
+        '<button class="skip">Skip</button></div>';
+    }
+    slot.innerHTML = '';
+    slot.appendChild(card);
+    let row = null;
+    if (p.hidden) {
+      row = document.createElement('div');
+      row.setAttribute('role', 'listitem');
+      row.setAttribute('aria-label', 'Chat confirmation required: Run `pwsh` command?: ' + p.cmd);
+      row.textContent = '(chat row)';
+      rows.appendChild(row);
+    }
+    const shown = performance.now();
+    let done = false;
+    const close = () => { card.remove(); if (row) row.remove(); };
+    card.querySelector('.allow').onclick = () => {
+      if (done) return; done = true;
+      const s = (performance.now() - shown) / 1000;
+      if (p.expect !== 'accept') fail(p, 'was pressed but should have been left (' + s.toFixed(2) + 's)');
+      else if (p.minLat && s < p.minLat) fail(p, 'pressed too early: ' + s.toFixed(2) + 's');
+      else if (p.maxLat && s > p.maxLat) fail(p, 'pressed too late: ' + s.toFixed(2) + 's');
+      else { lat.push(s); pass(p, s.toFixed(2) + 's'); }
+      // keep the answered card around a little, like a slow UI: nothing on it may be pressed again
+      card.querySelectorAll('button').forEach(b => b.onclick = () => fail(p, '"' + b.textContent + '" pressed after Allow'));
+      setTimeout(close, 1200);
+    };
+    const session = card.querySelector('.session');
+    if (session) session.onclick = () => { if (!done) { done = true; fail(p, '"Allow in this Session" was pressed'); close(); } };
+    card.querySelector('.skip').onclick = () => { if (!done) { done = true; fail(p, 'Skip was pressed'); close(); } };
+    if (p.expect === 'user')
+      setTimeout(() => { if (!done) { done = true; pass(p, 'answered by the user first'); close(); } }, p.closeAt);
+    setTimeout(() => {
+      if (done) return; done = true;
+      if (p.expect === 'leave') pass(p, 'left for the user'); else fail(p, 'was not pressed');
+      close();
+    }, LEAVE_MS - (p.at || 0));
+  }
+
+  for (const p of PLAN) setTimeout(() => show(p), Math.max(0, T0 + p.slot * SLOT + (p.at || 0) - Date.now()));
+  setTimeout(() => { finished = true; log('DONE'); title(); }, Math.max(0, T0 + PLAN[PLAN.length - 1].slot * SLOT + SLOT - Date.now()));
+  title();
+</script>
+</body>
+</html>

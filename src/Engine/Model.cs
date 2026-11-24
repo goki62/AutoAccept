@@ -62,11 +62,18 @@ namespace AutoAccept
         public int Priority;        // index in acceptLabels (lower = preferred)
         public string Text = "";    // prompt text read by PromptText (filled when inspected)
         public int ChoiceCount;     // radio buttons / checkboxes / extra option buttons in the prompt
+        public ChatInfo Chat;       // the Copilot chat it sits in (null / empty Id = unknown)
 
-        /// <summary>Identifies "this kind of button in this window", stable across re-renders.</summary>
+        /// <summary>Identifies "this kind of button in this chat", stable when the app re-draws the button.
+        /// A chat shows one confirmation at a time, so in VS Code this is one prompt. In apps without a
+        /// recognisable chat container it falls back to the whole window.</summary>
         public string GroupKey
         {
-            get { return Window.Hwnd.ToInt64().ToString("X") + "|" + Label.ToLowerInvariant(); }
+            get
+            {
+                string chat = Chat != null ? Chat.Id : "";
+                return Window.Hwnd.ToInt64().ToString("X") + "|" + chat + "|" + Label.ToLowerInvariant();
+            }
         }
 
         public string Describe()

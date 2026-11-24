@@ -130,26 +130,49 @@ namespace AutoAccept
             return norm == "Minimize" || norm == "Maximize" || norm == "Restore" || norm == "Close" || norm.Length == 0;
         }
 
+        public static ChatArea GetChatArea(AutomationElement el)
+        {
+            return GetChatInfo(el).Area;
+        }
+
         /// <summary>Where in VS Code's UI the element sits, from its ancestors' class names:
         /// Question = inside a Copilot question card (never clicked: that's the user's decision);
         /// Chat = elsewhere in the chat ("chat-...", "interactive-session"), e.g. a tool confirmation;
-        /// None = not in the chat at all.</summary>
-        public static ChatArea GetChatArea(AutomationElement el)
+        /// None = not in the chat at all.
+        /// Also returns the chat it belongs to: every chat VS Code shows (side bar, editor tab, its own
+        /// window) is a separate "interactive-session" element that lives as long as that chat is open.</summary>
+        public static ChatInfo GetChatInfo(AutomationElement el)
         {
+            var info = new ChatInfo();
             TreeWalker walker = TreeWalker.RawViewWalker;
             AutomationElement e = walker.GetParent(el);
-            bool chat = false;
-            for (int i = 0; e != null && i < 14; i++)
+            bool chat = false, question = false;
+            for (int i = 0; e != null && i < 16; i++)
             {
                 string cls = e.Current.ClassName ?? "";
-                if (cls.IndexOf("chat-question", StringComparison.OrdinalIgnoreCase) >= 0) return ChatArea.Question;
-                if (cls.IndexOf("chat-", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    cls.IndexOf("interactive-session", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (cls.IndexOf("chat-question", StringComparison.OrdinalIgnoreCase) >= 0) question = true;
+                if (cls.IndexOf("chat-", StringComparison.OrdinalIgnoreCase) >= 0) chat = true;
+                if (cls.IndexOf("interactive-session", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
                     chat = true;
+                    info.Root = e;
+                    int[] rid = e.GetRuntimeId();
+                    info.Id = rid != null ? string.Join(".", rid) : "";
+                    break;   // the chat's own container: nothing above it is chat
+                }
                 e = walker.GetParent(e);
             }
-            return chat ? ChatArea.Chat : ChatArea.None;
+            info.Area = question ? ChatArea.Question : (chat ? ChatArea.Chat : ChatArea.None);
+            return info;
         }
+    }
+
+    /// <summary>Which chat a button belongs to (see <see cref="Uia.GetChatInfo"/>).</summary>
+    internal sealed class ChatInfo
+    {
+        public ChatArea Area;
+        public string Id = "";              // runtime id of the chat's container; "" = not in a known chat
+        public AutomationElement Root;      // that container (null = not in a known chat)
     }
 
     /// <summary>Finds the top-level windows that belong to the watched apps.</summary>

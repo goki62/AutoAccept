@@ -58,11 +58,12 @@ namespace AutoAccept
                 foreach (ButtonInfo b in buttons)
                 {
                     string verdict = Rules.Verdict(b, interactive, c);
-                    if (verdict == "WOULD CLICK" && c.IsChatOnly(w.Process))
+                    ChatInfo chat = null;
+                    if (verdict == "WOULD CLICK")
                     {
-                        ChatArea area = Uia.GetChatArea(b.Element);
-                        if (area == ChatArea.None) verdict = "match, but outside Copilot chat";
-                        if (area == ChatArea.Question) verdict = "YOUR DECISION (inside a Copilot question)";
+                        chat = Uia.GetChatInfo(b.Element);
+                        if (c.IsChatOnly(w.Process) && chat.Area == ChatArea.None) verdict = "match, but outside Copilot chat";
+                        if (c.IsChatOnly(w.Process) && chat.Area == ChatArea.Question) verdict = "YOUR DECISION (inside a Copilot question)";
                     }
                     if (verdict == "WOULD CLICK")
                     {
@@ -70,6 +71,7 @@ namespace AutoAccept
                         var cand = new Candidate();
                         cand.Button = b;
                         cand.Window = w;
+                        cand.Chat = chat;
                         cand.Label = b.Norm;
                         cand.Decline = Rules.FindDeclineNearby(b, interactive, c);
                         bool isDecision;

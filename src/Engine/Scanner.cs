@@ -18,8 +18,8 @@ namespace AutoAccept
         public string WatchedNames = "";
         public int AcceptedToday;
         public int HeldToday;
-        public bool HasPending;
-        public string PendingLabel = "";
+        public int PendingCount;         // prompts counting down right now (each has its own countdown)
+        public string PendingLabel = ""; // the one that will be pressed first
         public string PendingProcess = "";
         public DateTime PendingStart;
         public DateTime PendingDue;
@@ -27,23 +27,33 @@ namespace AutoAccept
         public DateTime LastActionAt;
         public string Error;
         public DateTime ErrorAt;
-        public string BlockedReason;     // a prompt on screen was left for the user (null = none)
+        public int HeldCount;            // risky prompts on screen left for the user
+        public string BlockedReason;     // the first of them (null = none)
         public string BlockedProcess = "";
-        public int BlockSeq;             // increments on each new block, for the notification
+        public int DecisionCount;        // questions / multiple-choice prompts waiting for the user
+        public string DecisionText;      // the first of them (null = none)
+        public string DecisionProcess = "";
+        public IntPtr AttentionHwnd;     // the IDE window to bring up when the user clicks the card
+        public int AlertSeq;             // increments for each new held prompt or decision, for the notification
+        public bool AlertIsDecision;     // the newest one: a decision (true) or a held risky command (false)
+        public string AlertText = "";    // its text / the matched command
+        public string AlertProcess = "";
+        public IntPtr AlertHwnd;
         public int HistorySeq;           // increments whenever the history changes
         public string NeedsRestore;      // a minimized window whose content can't be seen until it's shown once
-        public string DecisionText;      // Copilot is asking a question / offering choices (null = none)
-        public string DecisionProcess = "";
-        public int DecisionSeq;          // increments on each new decision, for the notification
-        public IntPtr AttentionHwnd;     // the IDE window to bring up when the user clicks the card
+
+        public bool HasPending { get { return PendingCount > 0; } }
     }
 
-    /// <summary>Background loop: scan -> countdown -> re-verify -> click -> log.</summary>
+    /// <summary>Background loop: scan -> countdown -> re-verify -> click -> log.
+    /// Every prompt on screen gets its own countdown, so prompts in several windows or chats are
+    /// accepted side by side instead of waiting in line.</summary>
     internal sealed class Scanner
     {
         sealed class Pending
         {
             public Candidate C;
+            public string Rid;       // the button the countdown started for
             public DateTime Start;
             public DateTime Due;
         }
@@ -61,29 +71,37 @@ namespace AutoAccept
         // shared with the UI thread (guarded by gate)
         Config cfg;
         bool enabled, stopRequested, skipRequested;
-        Pending pending;
         int windowsWatched;
         string watchedNames = "", needsRestore;
         string lastAction, lastError;
         DateTime lastActionAt, lastErrorAt;
+        int pendingCount;
+        string pendingLabel = "", pendingProcess = "";
+        DateTime pendingStart, pendingDue;
+        int heldCount, decisionCount;
         string blockedReason, blockedProcess, decisionText, decisionProcess;
-        int blockSeq, historySeq, decisionSeq;
-        IntPtr attentionHwnd;
+        int historySeq, alertSeq;
+        bool alertIsDecision;
+        string alertText = "", alertProcess = "";
+        IntPtr attentionHwnd, alertHwnd;
         readonly List<HistoryEntry> history;
         DateTime countsDay;
         int acceptedToday, heldToday;
 
-        // scanner thread only
-        readonly HashSet<string> skipped = new HashSet<string>();                         // group keys skipped by the user
-        readonly Dictionary<string, DateTime> cooldown = new Dictionary<string, DateTime>(); // group key -> until
+        // scanner thread only. A "group" is one prompt: one chat in VS Code (it shows one confirmation at a
+        // time), or "this button label in this window" in apps without a recognisable chat (Candidate.GroupKey).
+        readonly Dictionary<string, Pending> pendings = new Dictionary<string, Pending>();  // group -> countdown
+        readonly HashSet<string> skipped = new HashSet<string>();                         // groups skipped by the user
+        readonly Dictionary<string, DateTime> cooldown = new Dictionary<string, DateTime>(); // group / "d:"+decline id -> until
         readonly Dictionary<string, int> attempts = new Dictionary<string, int>();         // runtime id -> clicks so far
         readonly Dictionary<string, string> blocked = new Dictionary<string, string>();    // runtime id -> matched text
-        readonly Dictionary<string, ChatArea> chatArea = new Dictionary<string, ChatArea>(); // runtime id -> where in VS Code
+        readonly Dictionary<string, string> blockNotified = new Dictionary<string, string>(); // group -> reason already announced
+        readonly Dictionary<string, ChatInfo> chatInfo = new Dictionary<string, ChatInfo>(); // runtime id -> which chat
         readonly Dictionary<string, Attention> decisions = new Dictionary<string, Attention>(); // waiting for the user's answer
         readonly HashSet<string> decisionIds = new HashSet<string>();                     // candidate runtime ids that are decisions
         readonly HashSet<string> ignored = new HashSet<string>();                          // runtime ids given up on / stale
         readonly HashSet<IntPtr> staleWindows = new HashSet<IntPtr>();                     // minimized windows that stopped updating
-        string lastLoggedError, lastBlockKey;
+        string lastLoggedError;
 
         public Scanner(Config config, string logPath)
         {
@@ -106,7 +124,7 @@ namespace AutoAccept
             {
                 if (enabled == on) return;
                 enabled = on;
-                if (!on) pending = null;
+                if (!on) pendingCount = 0;   // the scanner drops its countdowns on its next pass
             }
             Log(on ? "RESUME" : "PAUSE", null, "");
             wake.Set();
@@ -117,7 +135,7 @@ namespace AutoAccept
             lock (gate)
             {
                 cfg = c;
-                if (applyEnabled) { enabled = c.Enabled; if (!enabled) pending = null; }
+                if (applyEnabled) { enabled = c.Enabled; if (!enabled) pendingCount = 0; }
             }
             Log("CONFIG", null, "reloaded: watching [" + string.Join(", ", c.Processes) + "], delay " + c.DelayMs + " ms");
             wake.Set();
@@ -153,24 +171,25 @@ namespace AutoAccept
                 s.LastActionAt = lastActionAt;
                 s.Error = lastError;
                 s.ErrorAt = lastErrorAt;
+                s.PendingCount = enabled ? pendingCount : 0;
+                s.PendingLabel = pendingLabel;
+                s.PendingProcess = pendingProcess;
+                s.PendingStart = pendingStart;
+                s.PendingDue = pendingDue;
+                s.HeldCount = heldCount;
                 s.BlockedReason = blockedReason;
                 s.BlockedProcess = blockedProcess ?? "";
-                s.BlockSeq = blockSeq;
-                s.HistorySeq = historySeq;
-                s.NeedsRestore = needsRestore;
+                s.DecisionCount = decisionCount;
                 s.DecisionText = decisionText;
                 s.DecisionProcess = decisionProcess ?? "";
-                s.DecisionSeq = decisionSeq;
                 s.AttentionHwnd = attentionHwnd;
-                Pending p = pending;
-                if (p != null)
-                {
-                    s.HasPending = true;
-                    s.PendingLabel = p.C.Button.Norm;
-                    s.PendingProcess = p.C.Window.Process;
-                    s.PendingStart = p.Start;
-                    s.PendingDue = p.Due;
-                }
+                s.AlertSeq = alertSeq;
+                s.AlertIsDecision = alertIsDecision;
+                s.AlertText = alertText ?? "";
+                s.AlertProcess = alertProcess ?? "";
+                s.AlertHwnd = alertHwnd;
+                s.HistorySeq = historySeq;
+                s.NeedsRestore = needsRestore;
                 return s;
             }
         }
@@ -243,10 +262,12 @@ namespace AutoAccept
 
             if (!on)
             {
+                pendings.Clear();
                 lock (gate)
                 {
-                    pending = null; windowsWatched = 0; watchedNames = ""; needsRestore = null;
-                    blockedReason = null; decisionText = null; attentionHwnd = IntPtr.Zero;
+                    pendingCount = 0; windowsWatched = 0; watchedNames = ""; needsRestore = null;
+                    heldCount = 0; blockedReason = null; decisionCount = 0; decisionText = null;
+                    attentionHwnd = IntPtr.Zero;
                 }
                 return c.PollMs;
             }
@@ -291,18 +312,20 @@ namespace AutoAccept
                     if (c.RequireDeclineNearby && decline == null) continue;
                     // VS Code: only Copilot's permission prompts. Buttons outside the chat are none of our
                     // business, and buttons inside a question card are the user's decision.
-                    if (c.IsChatOnly(w.Process) && Area(b) != ChatArea.Chat) continue;
+                    ChatInfo chat = Chat(b);
+                    if (c.IsChatOnly(w.Process) && chat.Area != ChatArea.Chat) continue;
                     var cand = new Candidate();
                     cand.Button = b;
                     cand.Decline = decline;
                     cand.Window = w;
                     cand.Label = label;
                     cand.Priority = pri;
+                    cand.Chat = chat;
                     found.Add(cand);
                 }
             }
             sw.Stop();
-            if (chatArea.Count > 2000) chatArea.Clear();
+            if (chatInfo.Count > 2000) chatInfo.Clear();
 
             DateTime now = DateTime.UtcNow;
             var presentGroups = new HashSet<string>(found.Select(f => f.GroupKey));
@@ -312,95 +335,139 @@ namespace AutoAccept
                 if (decisionIds.Contains(f.Button.RuntimeId)) presentDecisions.Add("c:" + f.Button.RuntimeId);
             foreach (string k in decisions.Keys.Where(k => !presentDecisions.Contains(k)).ToList()) decisions.Remove(k);
             skipped.RemoveWhere(k => !presentGroups.Contains(k));   // a skip lasts until that prompt goes away
+            foreach (string k in blockNotified.Keys.Where(k => !presentGroups.Contains(k)).ToList()) blockNotified.Remove(k);
             foreach (string k in attempts.Keys.Where(k => !presentIds.Contains(k)).ToList()) attempts.Remove(k);
             foreach (string k in blocked.Keys.Where(k => !presentIds.Contains(k)).ToList()) blocked.Remove(k);
             ignored.RemoveWhere(k => !presentIds.Contains(k));
             staleWindows.RemoveWhere(h => !windows.Any(w => w.Hwnd == h));
             foreach (string k in cooldown.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList()) cooldown.Remove(k);
 
-            Pending p;
-            lock (gate) p = pending;
-
-            if (p != null && skipReq)
+            // The user skipped: every prompt counting down right now is left alone until it goes away.
+            if (skipReq && pendings.Count > 0)
             {
-                skipped.Add(p.C.GroupKey);
-                Log("SKIP", p.C, "skipped by you" + TextNote(p.C));
-                AddHistory(HistoryKind.Skipped, p.C, "skipped by you");
-                Note("Skipped " + p.C.Describe());
-                p = null;
+                foreach (Pending p in pendings.Values)
+                {
+                    skipped.Add(p.C.GroupKey);
+                    Log("SKIP", p.C, "skipped by you" + TextNote(p.C));
+                    AddHistory(HistoryKind.Skipped, p.C, "skipped by you");
+                }
+                Note(pendings.Count == 1 ? "Skipped " + pendings.Values.First().C.Describe()
+                                         : "Skipped " + pendings.Count + " prompts");
+                pendings.Clear();
             }
 
-            if (p != null)
+            // Follow the countdowns already running.
+            foreach (string key in pendings.Keys.ToList())
             {
-                Candidate same = found.FirstOrDefault(f => f.GroupKey == p.C.GroupKey);
+                Pending p = pendings[key];
+                Candidate same = found.Where(f => f.GroupKey == key).OrderBy(f => f.Priority).FirstOrDefault();
                 if (same == null)
                 {
                     Log("GONE", p.C, "prompt closed before the countdown finished" + TextNote(p.C));
-                    p = null;
+                    pendings.Remove(key);
+                    continue;
                 }
-                else
+                if (same.Button.RuntimeId == p.Rid)
                 {
-                    p.C = same;   // fresh element reference for the click
+                    same.Text = p.C.Text;          // keep what was read when the countdown started
+                    p.C = same;                    // fresh element reference for the click
+                    continue;
                 }
-            }
-
-            if (p == null)
-            {
-                var ordered = found
-                    .Where(f => !skipped.Contains(f.GroupKey) && !cooldown.ContainsKey(f.GroupKey) && !ignored.Contains(f.Button.RuntimeId))
-                    .OrderBy(f => f.Priority)
-                    .ThenBy(f => f.Button.Bounds.Y);
-                foreach (Candidate next in ordered)
+                // A different button: the app re-drew the prompt, or this chat moved on to its next one.
+                // Read it again; a new prompt gets a full countdown of its own.
+                bool isDecision;
+                string reason = CommandGuard.Inspect(same, c, out isDecision);
+                if (isDecision) { pendings.Remove(key); DecideByUser(same, presentDecisions); continue; }
+                if (reason != null) { pendings.Remove(key); Block(same, reason); continue; }
+                if (same.Text != p.C.Text)
                 {
-                    string rid = next.Button.RuntimeId;
-                    if (blocked.ContainsKey(rid) || decisionIds.Contains(rid)) continue;   // already left for the user
-                    if (next.Window.Minimized && attempts.ContainsKey(rid))
-                    {
-                        MarkStale(next);   // a button we already pressed is still "there": the minimized window froze
-                        continue;
-                    }
-                    bool isDecision;
-                    string reason = CommandGuard.Inspect(next, c, out isDecision);
-                    if (isDecision) { DecideByUser(next, presentDecisions); continue; }
-                    if (reason != null) { Block(next, reason); continue; }
-                    p = new Pending();
-                    p.C = next;
+                    Log("GONE", p.C, "prompt changed before the countdown finished" + TextNote(p.C));
                     p.Start = now;
                     p.Due = now.AddMilliseconds(c.DelayMs);
-                    Log("PENDING", next, "clicking in " + c.DelayMs + " ms (scan took " + sw.ElapsedMilliseconds + " ms)" + TextNote(next));
-                    break;
+                    Log("PENDING", same, "clicking in " + c.DelayMs + " ms" + TextNote(same));
                 }
+                p.C = same;
+                p.Rid = same.Button.RuntimeId;
             }
 
-            Candidate heldNow = found.FirstOrDefault(f => blocked.ContainsKey(f.Button.RuntimeId));
-            if (heldNow == null) lastBlockKey = null;
+            // Start a countdown for every new prompt.
+            var busyDeclines = new HashSet<string>(pendings.Values.Where(p => p.C.Decline != null)
+                                                              .Select(p => p.C.Decline.RuntimeId));
+            var ordered = found
+                .Where(f => !skipped.Contains(f.GroupKey) && !cooldown.ContainsKey(f.GroupKey) && !ignored.Contains(f.Button.RuntimeId))
+                .OrderBy(f => f.Priority)
+                .ThenBy(f => f.Button.Bounds.Y)
+                .ToList();
+            foreach (Candidate next in ordered)
+            {
+                string rid = next.Button.RuntimeId;
+                if (pendings.ContainsKey(next.GroupKey)) continue;                        // one countdown per prompt
+                if (next.Decline != null &&
+                    (busyDeclines.Contains(next.Decline.RuntimeId) ||                    // "Allow Once" on a card already counting down
+                     cooldown.ContainsKey("d:" + next.Decline.RuntimeId))) continue;      // ... or just pressed
+                if (blocked.ContainsKey(rid) || decisionIds.Contains(rid)) continue;   // already left for the user
+                if (next.Window.Minimized && attempts.ContainsKey(rid))
+                {
+                    MarkStale(next);   // a button we already pressed is still "there": the minimized window froze
+                    continue;
+                }
+                bool isDecision;
+                string reason = CommandGuard.Inspect(next, c, out isDecision);
+                if (isDecision) { DecideByUser(next, presentDecisions); continue; }
+                if (reason != null) { Block(next, reason); continue; }
+                var np = new Pending();
+                np.C = next;
+                np.Rid = rid;
+                np.Start = now;
+                np.Due = now.AddMilliseconds(c.DelayMs);
+                pendings[next.GroupKey] = np;
+                if (next.Decline != null) busyDeclines.Add(next.Decline.RuntimeId);
+                Log("PENDING", next, "clicking in " + c.DelayMs + " ms (scan took " + sw.ElapsedMilliseconds + " ms)" + TextNote(next));
+            }
+
+            // Press every prompt whose countdown is over (each is re-checked right before the click).
+            bool fired = false;
+            foreach (KeyValuePair<string, Pending> kv in pendings.Where(kv => kv.Value.Due <= now).OrderBy(kv => kv.Value.Due).ToList())
+            {
+                lock (gate) if (!enabled) break;   // paused meanwhile
+                pendings.Remove(kv.Key);
+                Fire(kv.Value.C, c);
+                fired = true;
+            }
+
+            // What the card shows.
+            Pending first = pendings.Values.OrderBy(p => p.Due).FirstOrDefault();
+            List<Candidate> heldNow = found.Where(f => blocked.ContainsKey(f.Button.RuntimeId))
+                                           .GroupBy(f => f.GroupKey).Select(g => g.First()).ToList();
             Attention decisionNow = decisions.Values.FirstOrDefault();
 
             lock (gate)
             {
-                pending = p;
+                pendingCount = pendings.Count;
+                if (first != null)
+                {
+                    pendingLabel = first.C.Button.Norm;
+                    pendingProcess = first.C.Window.Process;
+                    pendingStart = first.Start;
+                    pendingDue = first.Due;
+                }
                 windowsWatched = windows.Count;
                 watchedNames = string.Join(", ", windows.Select(w => w.Process).Distinct(StringComparer.OrdinalIgnoreCase));
                 needsRestore = restore;
-                blockedReason = heldNow == null ? null : blocked[heldNow.Button.RuntimeId];
-                blockedProcess = heldNow == null ? null : heldNow.Window.Process;
+                heldCount = heldNow.Count;
+                blockedReason = heldNow.Count == 0 ? null : blocked[heldNow[0].Button.RuntimeId];
+                blockedProcess = heldNow.Count == 0 ? null : heldNow[0].Window.Process;
+                decisionCount = decisions.Count;
                 decisionText = decisionNow == null ? null : decisionNow.Text;
                 decisionProcess = decisionNow == null ? null : decisionNow.Window.Process;
                 attentionHwnd = decisionNow != null ? decisionNow.Window.Hwnd
-                              : (heldNow != null ? heldNow.Window.Hwnd : IntPtr.Zero);
+                              : (heldNow.Count > 0 ? heldNow[0].Window.Hwnd : IntPtr.Zero);
             }
 
-            if (p == null) return c.PollMs;
-
-            if (now >= p.Due)
-            {
-                Fire(p.C, c);
-                lock (gate) pending = null;
-                return Math.Min(c.PollMs, 250);
-            }
-
-            int untilDue = (int)Math.Ceiling((p.Due - now).TotalMilliseconds);
-            return Math.Min(c.PollMs, untilDue);
+            if (fired) return Math.Min(c.PollMs, 250);   // look again soon: did the prompts close?
+            if (first == null) return c.PollMs;
+            int untilDue = (int)Math.Ceiling((first.Due - DateTime.UtcNow).TotalMilliseconds);
+            return Math.Max(30, Math.Min(c.PollMs, untilDue));
         }
 
         /// <summary>Chromium stops updating a window's accessibility tree when it goes from visible to
@@ -412,15 +479,15 @@ namespace AutoAccept
                 Log("STALE", cand, "window is minimized and its content stopped updating; restore it so new prompts are seen");
         }
 
-        ChatArea Area(ButtonInfo b)
+        ChatInfo Chat(ButtonInfo b)
         {
-            ChatArea area;
-            if (chatArea.TryGetValue(b.RuntimeId, out area)) return area;
-            try { area = Uia.GetChatArea(b.Element); }
-            catch (ElementNotAvailableException) { return ChatArea.None; }
-            catch (InvalidOperationException) { return ChatArea.None; }
-            chatArea[b.RuntimeId] = area;
-            return area;
+            ChatInfo info;
+            if (chatInfo.TryGetValue(b.RuntimeId, out info)) return info;
+            try { info = Uia.GetChatInfo(b.Element); }
+            catch (ElementNotAvailableException) { return new ChatInfo(); }
+            catch (InvalidOperationException) { return new ChatInfo(); }
+            chatInfo[b.RuntimeId] = info;
+            return info;
         }
 
         /// <summary>A prompt that offers choices: never click it, ask the user.</summary>
@@ -441,7 +508,7 @@ namespace AutoAccept
             a.Window = w;
             a.Text = text;
             decisions[key] = a;
-            lock (gate) decisionSeq++;
+            Announce(true, text, w);
             LogLine("DECISION", w.Process, "question", "needs your decision  | text: " + text, w.Title);
             AddHistory(HistoryKind.Decision, w, "", "needs your decision", text);
         }
@@ -450,17 +517,25 @@ namespace AutoAccept
         void Block(Candidate cand, string reason)
         {
             blocked[cand.Button.RuntimeId] = reason;
-            string key = cand.GroupKey + "|" + reason;
-            if (key == lastBlockKey) return;          // same prompt re-rendered: don't log / notify again
-            lastBlockKey = key;
-            lock (gate)
-            {
-                blockSeq++;
-                blockedReason = reason;
-                blockedProcess = cand.Window.Process;
-            }
+            string known;
+            if (blockNotified.TryGetValue(cand.GroupKey, out known) && known == reason) return;   // same prompt re-drawn
+            blockNotified[cand.GroupKey] = reason;
+            Announce(false, reason, cand.Window);
             Log("BLOCKED", cand, "matched \"" + reason + "\", left for you" + TextNote(cand));
             AddHistory(HistoryKind.Held, cand, "matched “" + reason + "”, left for you");
+        }
+
+        /// <summary>Tells the widget to notify the user about this one (sound, balloon, taskbar flash).</summary>
+        void Announce(bool isDecision, string text, TargetWindow w)
+        {
+            lock (gate)
+            {
+                alertSeq++;
+                alertIsDecision = isDecision;
+                alertText = text;
+                alertProcess = w.Process;
+                alertHwnd = w.Hwnd;
+            }
         }
 
         static string TextNote(Candidate cand)
@@ -504,7 +579,11 @@ namespace AutoAccept
             try { ok = Clicker.Click(cand, c.ClickMode, forceMouse, out how, out err); }
             catch (Exception ex) { ok = false; how = ""; err = ex.Message; }
 
-            cooldown[cand.GroupKey] = DateTime.UtcNow.AddMilliseconds(c.CooldownMs);
+            // Give the app a moment to close the prompt before this prompt (or another button on the
+            // same card) is considered again. Other chats and windows are not affected.
+            DateTime until = DateTime.UtcNow.AddMilliseconds(c.CooldownMs);
+            cooldown[cand.GroupKey] = until;
+            if (cand.Decline != null) cooldown["d:" + cand.Decline.RuntimeId] = until;
 
             if (ok)
             {

@@ -45,7 +45,7 @@ AutoAccept\
 │   ├─ settings.json      ← your settings (created on first run; edit them in the Settings window)
 │   └─ history.log        ← everything it accepted / held (shown in the History window)
 ├─ src\                   ← source code (see "Build from source")
-├─ test\                  ← fake Copilot page for testing
+├─ test\                  ← fake Copilot pages + self-test script
 ├─ build\                 ← icon for the exe
 ├─ build.ps1              ← rebuilds dist\AutoAccept.exe
 └─ README.md
@@ -63,7 +63,7 @@ Run `dist\AutoAccept.exe`. A notification points to the card in the bottom-right
 |---|---|
 | **Click the card** | Opens the **panel**: status, an on/off switch, today's numbers, recent activity, and **History / Settings / Quit** buttons |
 | **Hover the card** | Shows a **⏸ pause** and an **✕ quit** button |
-| Click during a countdown | Skips that prompt (it stays skipped until it goes away) |
+| Click during a countdown | Skips the prompts counting down (each stays skipped until it goes away) |
 | Right-click the card or the tray icon | Full menu: pause, history, settings, scan report, log file, start with Windows, hide, quit |
 | `Ctrl+Alt+P` | Pause / resume from anywhere |
 | Drag the card | Moves it; the position is remembered |
@@ -75,7 +75,8 @@ or run `AutoAccept.exe --quit`.
 
 Card colours: **green** watching · **amber** counting down / needs a restore · **blue** Copilot is asking
 you something · **orange** risky command held for you · **grey** paused · **red** error. When it's blue or
-orange, **clicking the card jumps straight to the IDE window**.
+orange, **clicking the card jumps straight to the IDE window**. When several things wait at once, the
+card says how many, e.g. **Needs you (2)** or **3 prompts · 0.4s**.
 
 ### When Copilot needs your decision
 Sometimes Copilot asks a question instead of asking for permission ("Which database should I use?" with 3–4
@@ -172,6 +173,23 @@ session: "list the pictures on the Desktop" passes, and the follow-up `…Invoke
   It then **doesn't** press anything again. For reliable hands-off sessions, leave VS Code open behind
   your other windows (or on another monitor) instead of minimizing it.
 
+## Several VS Code windows and Copilot chats
+
+- **Several windows: works.** Every scan checks every window of every watched app. A window covered by
+  another one keeps working, because VS Code turns off Chromium's "window is covered" tracking.
+- **Every prompt gets its own countdown.** Four prompts at once (say 2 windows × 2 chats) are all pressed
+  about 1 s after they appear, not one after another.
+- **Skip is per prompt.** Skipping chat A's prompt doesn't hold up chat B, even in the same window.
+- **A risky command in one chat doesn't block the other.** The command filter reads only the chat that
+  owns the prompt.
+- **Only chats that are on screen.** VS Code draws just the chat you're looking at: a chat in a
+  *background tab* has no buttons until you switch to it, so nothing can press them. To run several
+  chats hands-off, keep them **side by side**: one in the side bar and one in an editor, two editors
+  split, or a chat moved into its own window.
+
+The engine treats each VS Code chat (an `interactive-session` element) as one prompt. In other IDEs
+without that marker, prompts are told apart by window and button label instead.
+
 ---
 
 ## How it works
@@ -179,9 +197,9 @@ session: "list the pictures on the Desktop" passes, and the follow-up `…Invoke
 ```
 every 0.6 s:  find the windows of the watched apps (EnumWindows)
               └─ one cached UI Automation FindAll per window → enabled, visible Buttons (name, bounds, id)
-                 └─ rules 1–5 above → candidate
+                 └─ rules 1–5 above → candidate (one per prompt: per chat in VS Code)
                     └─ read the prompt text → risky? → hold for you (orange, notification, history)
-                       └─ 1 s countdown on the card → re-check → InvokePattern.Invoke() → log + history
+                       └─ its own 1 s countdown → re-check → InvokePattern.Invoke() → log + history
 ```
 
 - **Why UI Automation, not screenshots/OCR:** it reads the exact button text, doesn't need the window
@@ -198,6 +216,7 @@ AutoAccept.exe                          # start (or open the panel of the runnin
 AutoAccept.exe --settings               # open settings
 AutoAccept.exe --history                # open history
 AutoAccept.exe --quit                   # stop the running copy
+AutoAccept.exe --skip                   # skip the prompts counting down right now
 AutoAccept.exe --scan [report.txt]      # list every button it can see and what it would do; no clicking
 AutoAccept.exe --config D:\other.json   # use another settings file
 ```
@@ -233,7 +252,23 @@ $env:AUTOACCEPT_INSTANCE = 'test'; .\dist\AutoAccept.exe --config test\test-conf
 
 Its card reads **AutoAccept (test)**. Expected page title:
 `allowed=2 held=4 dangerAllowed=0 skipped=0 decoys=0 … DONE`. Stop it with
-`$env:AUTOACCEPT_INSTANCE = 'test'; .\dist\AutoAccept.exe --quit`.
+`$env:AUTOACCEPT_INSTANCE = 'test'; .\dist\AutoAccept.exe --config test\test-config.json --quit`.
+
+**Several windows and chats:** `test\run-multi-chat-test.ps1` does everything by itself. It opens
+`test\multi-chat-test.html` in two Edge windows, each with two chats, for about a minute. It checks:
+- four prompts at once;
+- a risky command in one chat next to a safe one in the other;
+- a skip in one chat;
+- a prompt the user answers mid-countdown;
+- a chat moving on to its next prompt;
+- a question;
+- a card with both **Allow** and **Allow in this Session**.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File test\run-multi-chat-test.ps1
+```
+
+Expected: both windows report `ok=13 bad=0 of 13`, then `PASSED`.
 
 ## Build from source
 

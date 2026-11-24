@@ -56,7 +56,7 @@ namespace AutoAccept
             try { ReadCard(c, cfg, parts); }
             catch (ElementNotAvailableException) { }
             catch (InvalidOperationException) { }
-            try { ReadChatRows(c.Window.Hwnd, parts); }
+            try { ReadChatRows(c, parts); }
             catch (ElementNotAvailableException) { }
             catch (InvalidOperationException) { }
             catch (ArgumentException) { }
@@ -173,9 +173,12 @@ namespace AutoAccept
             if (seen.Add(s)) parts.Add(s);
         }
 
-        static void ReadChatRows(IntPtr hwnd, List<string> parts)
+        /// <summary>Only the rows of the chat the button belongs to: with two chats open side by side, the
+        /// other chat's pending command must not decide this prompt.</summary>
+        static void ReadChatRows(Candidate c, List<string> parts)
         {
-            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            AutomationElement root = c.Chat != null && c.Chat.Root != null
+                ? c.Chat.Root : AutomationElement.FromHandle(c.Window.Hwnd);
             var req = new CacheRequest();
             req.Add(AutomationElement.NameProperty);
             AutomationElementCollection rows;

@@ -78,7 +78,7 @@ namespace AutoAccept
     /// open its panel, its settings or history, or quit it.</summary>
     internal sealed class SingleInstance : IDisposable
     {
-        public static readonly string[] Commands = { "show", "settings", "history", "quit" };
+        public static readonly string[] Commands = { "show", "settings", "history", "quit", "skip" };
 
         readonly Mutex mutex;
         public readonly EventWaitHandle[] Events;
