@@ -1,0 +1,989 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>How AutoAccept Works</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a field manual for a small robot. One reading column with wide figure bands; each section is one
+   stage of the real pipeline, in the order the code runs it. The "screen" demo keeps the app's own dark look. */
+:root {
+  --bg: #F1F4F7;
+  --surface: #FFFFFF;
+  --sunk: #E6EBF0;
+  --ink: #142231;
+  --muted: #586777;
+  --line: #D0D8E1;
+  --accent: #15895A;          /* the app icon's green */
+  --ok: #178F5B;   --ok-bg: #DDF3E7;
+  --wait: #A86C00; --wait-fill: #E9A520; --wait-bg: #FBEFD5;
+  --ask: #2563C9;  --ask-bg: #E0EAFB;
+  --held: #C4501A; --held-bg: #FBE4D8;
+  --off: #7E8B98;
+  --bad: #C2353A;  --bad-bg: #F8DEDF;
+  --btn: #E8EDF2;  --btn-line: #C9D2DC;
+  --f-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --f-body: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
+  /* the demo screen: one look in both themes (VS Code dark + the AutoAccept card) */
+  --scr-desk1: #34506E; --scr-desk2: #1B2836;
+  --scr-ide: #1E2227; --scr-bar: #2A2F36; --scr-chat: #24292F; --scr-line: #363C45;
+  --scr-code: #39414B; --scr-ink: #D6DCE3; --scr-mute: #8D97A3; --scr-task: rgba(16, 22, 30, .86);
+  --scr-btn: #0E639C; --scr-btn2: #3A4049;
+  --w-bg: #1A1F26; --w-line: #333B46; --w-ink: #E9EEF3; --w-sub: #AAB5C0;
+  --w-ok: #3CC985; --w-wait: #F0B23A; --w-ask: #6EA2F5; --w-held: #F08A57; --w-off: #7D8894;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0E1318; --surface: #151C23; --sunk: #1C252E; --ink: #E3E9EF; --muted: #93A1AF; --line: #29343F;
+    --accent: #3CC985;
+    --ok: #46CF8C; --ok-bg: #12301F;
+    --wait: #F0B23A; --wait-fill: #E9A520; --wait-bg: #33270E;
+    --ask: #79A8F6; --ask-bg: #15263F;
+    --held: #F2925F; --held-bg: #3A2015;
+    --off: #6F7C89;
+    --bad: #EF6E70; --bad-bg: #3A1B1D;
+    --btn: #26303A; --btn-line: #36414D;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0E1318; --surface: #151C23; --sunk: #1C252E; --ink: #E3E9EF; --muted: #93A1AF; --line: #29343F;
+  --accent: #3CC985;
+  --ok: #46CF8C; --ok-bg: #12301F;
+  --wait: #F0B23A; --wait-fill: #E9A520; --wait-bg: #33270E;
+  --ask: #79A8F6; --ask-bg: #15263F;
+  --held: #F2925F; --held-bg: #3A2015;
+  --off: #6F7C89;
+  --bad: #EF6E70; --bad-bg: #3A1B1D;
+  --btn: #26303A; --btn-line: #36414D;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+:root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.6 var(--f-body); -webkit-font-smoothing: antialiased; }
+img, svg { max-width: 100%; }
+[hidden] { display: none !important; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+code, .mono { font-family: var(--f-mono); font-size: .86em; }
+code { background: var(--sunk); padding: .08em .38em; border-radius: 4px; }
+p { margin: 0; max-width: 68ch; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font: 800 clamp(2.5rem, 6vw, 4.2rem)/1.02 var(--f-display); letter-spacing: -.025em; }
+h2 { font: 800 clamp(1.75rem, 3.4vw, 2.5rem)/1.1 var(--f-display); letter-spacing: -.02em; }
+h3 { font: 600 1.06rem/1.35 var(--f-body); }
+
+.wrap { max-width: 1120px; margin: 0 auto;
+  padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+.eyebrow { font: 500 12px/1.4 var(--f-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--accent); }
+.lede { font-size: 1.16rem; line-height: 1.55; }
+.sub { color: var(--muted); }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+section { border-top: 1px solid var(--line); }
+section > .wrap { padding-block: 72px; display: flex; flex-direction: column; gap: 28px; }
+.sec-head { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+
+/* ---------- hero ---------- */
+.hero > .hero-grid { padding-block: 56px 40px; display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.15fr); gap: 48px; align-items: center; }
+.hero-text { display: flex; flex-direction: column; gap: 20px; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px; }
+.fact { font: 500 13px/1 var(--f-mono); padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); background: var(--surface); }
+.demo { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: 999px; padding: 6px 12px; font: 500 13px/1.2 var(--f-body); cursor: pointer; }
+.chip i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.chip[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.chip.play { border-style: dashed; color: var(--muted); }
+.t-ok { background: var(--ok); } .t-wait { background: var(--wait-fill); } .t-held { background: var(--held); }
+.t-ask { background: var(--ask); } .t-off { background: var(--off); }
+
+.screen { container-type: inline-size; position: relative; border-radius: 16px; overflow: hidden; aspect-ratio: 16 / 11; min-height: 400px;
+  background: linear-gradient(140deg, var(--scr-desk1), var(--scr-desk2)); font-family: "Segoe UI", system-ui, sans-serif;
+  box-shadow: 0 24px 60px -28px rgba(8, 18, 30, .55); }
+.ide { position: absolute; left: 4%; right: 4%; top: 5%; bottom: 66px; background: var(--scr-ide); border: 1px solid var(--scr-line);
+  border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.ide-bar { height: 28px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--scr-bar); color: var(--scr-mute); font-size: 11.5px; }
+.ide-bar b { width: 9px; height: 9px; border-radius: 2px; background: #3B82C4; }
+.ide-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 58%); }
+.editor { padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+.editor i { display: block; height: 6px; border-radius: 3px; background: var(--scr-code); }
+.chat { background: var(--scr-chat); border-left: 1px solid var(--scr-line); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  min-width: 0; overflow: hidden; color: var(--scr-ink); font-size: 12px; line-height: 1.4; }
+.chat-head { color: var(--scr-mute); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; }
+.msg-u { align-self: flex-end; background: #2F3843; padding: 5px 9px; border-radius: 8px; }
+.msg-c { color: var(--scr-mute); }
+@container (max-width: 560px) { .ide-body { grid-template-columns: minmax(0, 1fr); } .editor { display: none; } .chat { border-left: 0; } }
+.pc { border: 1px solid var(--scr-line); border-radius: 7px; padding: 9px 10px; background: #1D2228; display: flex; flex-direction: column; gap: 5px; }
+.pc-t { font-weight: 600; }
+.pc-cmd { font: 11.5px/1.4 Consolas, "Cascadia Mono", monospace; background: #15191E; border-radius: 4px; padding: 5px 7px; color: #CFE3F7; overflow-wrap: anywhere; }
+.pc-risk { color: var(--scr-mute); font-size: 11.5px; }
+.pc-btns { display: flex; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+.b { position: relative; overflow: hidden; display: inline-block; font-size: 11.5px; padding: 3px 10px; border-radius: 3px; background: var(--scr-btn2); color: #E7ECF1; }
+.b.primary { background: var(--scr-btn); }
+.b .fill { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--w-wait); }
+.pc.held { border-color: var(--w-held); }
+.pc.ask { border-color: var(--w-ask); }
+.pc.ok { border-color: var(--w-ok); }
+.pc-flag { font-size: 11px; font-weight: 600; }
+.pc.held .pc-flag { color: var(--w-held); } .pc.ask .pc-flag { color: var(--w-ask); } .pc.ok .pc-flag { color: var(--w-ok); }
+.opt { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+.opt i { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--scr-mute); }
+.mini { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 1px solid var(--scr-line); border-radius: 6px; padding: 6px 8px; background: #1D2228; }
+.mini-l { font-size: 10px; color: var(--scr-mute); text-transform: uppercase; letter-spacing: .06em; }
+.mini-c { font: 11.5px Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more { font-size: 11px; color: var(--scr-mute); }
+.typing { color: var(--scr-mute); font-style: italic; }
+.taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: var(--scr-task); display: flex; align-items: center; justify-content: center; gap: 8px; }
+.taskbar i { width: 22px; height: 22px; border-radius: 5px; background: rgba(255, 255, 255, .14); }
+.taskbar i.code { background: #2F6EA8; }
+.widget { position: absolute; right: 12px; bottom: 50px; width: min(330px, calc(100% - 24px)); background: var(--w-bg); border: 1px solid var(--w-line);
+  border-radius: 10px; padding: 9px 12px 12px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: center;
+  box-shadow: 0 14px 30px -12px rgba(0, 0, 0, .6); overflow: hidden; color: var(--w-ink); }
+.w-title { font-size: 12px; font-weight: 600; display: flex; justify-content: space-between; }
+.w-title span { color: var(--w-sub); font-weight: 400; }
+.w-line { font-size: 12.5px; color: var(--w-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 7px; }
+.w-line i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--w-ok); }
+.w-line span { overflow: hidden; text-overflow: ellipsis; }
+.w-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--w-wait); }
+.widget[data-tone="ok"] .w-line i { background: var(--w-ok); }
+.widget[data-tone="wait"] .w-line i { background: var(--w-wait); }
+.widget[data-tone="ask"] .w-line i { background: var(--w-ask); }
+.widget[data-tone="held"] .w-line i { background: var(--w-held); }
+.widget[data-tone="off"] .w-line i { background: var(--w-off); }
+.widget[data-tone="ask"] .w-line, .widget[data-tone="held"] .w-line { color: var(--w-ink); }
+
+/* ---------- nav ---------- */
+.toc { display: flex; flex-wrap: wrap; gap: 6px 18px; padding-block: 18px; border-top: 1px solid var(--line); font-size: 14.5px; }
+.toc a { color: var(--ink); text-decoration: none; display: inline-flex; gap: 8px; align-items: baseline; }
+.toc a span { font: 500 11px var(--f-mono); color: var(--muted); }
+.toc a:hover { color: var(--accent); }
+
+/* ---------- section 1: the rail ---------- */
+.rail { list-style: none; margin: 0; padding: 0; }
+.rail > li { display: grid; grid-template-columns: 132px 26px minmax(0, 1fr); grid-template-areas: "time dot body"; column-gap: 16px; }
+.r-time { grid-area: time; text-align: right; font: 500 13px/1.5 var(--f-mono); color: var(--muted); padding-top: 1px; }
+.r-dot { grid-area: dot; position: relative; }
+.r-dot::before { content: ""; position: absolute; left: 6px; top: 5px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent); background: var(--bg); z-index: 1; }
+.r-dot::after { content: ""; position: absolute; left: 12px; top: 18px; bottom: -4px; width: 2px; background: var(--line); }
+.rail > li:last-child .r-dot::after { display: none; }
+.rail > li.key .r-dot::before { background: var(--accent); }
+.r-body { grid-area: body; padding-bottom: 28px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.branches { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.branch { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; font-size: 14.5px; line-height: 1.45; max-width: 360px; }
+.branch i { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex: none; }
+.branch.ask { background: var(--ask-bg); } .branch.held { background: var(--held-bg); }
+.branch b { display: block; }
+@media (max-width: 640px) {
+  .rail > li { grid-template-columns: 26px minmax(0, 1fr); grid-template-areas: "dot time" "dot body"; column-gap: 12px; }
+  .r-time { text-align: left; }
+}
+
+/* ---------- figures ---------- */
+figure { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.figbox { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px; overflow-x: auto; }
+.figbox svg { display: block; width: 100%; height: auto; }
+figcaption { font-size: 14px; color: var(--muted); max-width: 80ch; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13.5px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.sw { width: 22px; height: 10px; border-radius: 2px; display: inline-block; }
+.sw.wait { background: repeating-linear-gradient(135deg, var(--line) 0 3px, transparent 3px 6px); border: 1px solid var(--line); }
+.sw.count { background: var(--wait-fill); }
+.sw.press { width: 11px; height: 11px; border-radius: 50%; background: var(--ok); }
+
+/* SVG text + shapes (styled from the page so both themes work) */
+.svg-ink { fill: var(--ink); } .svg-muted { fill: var(--muted); }
+.t-type { font: 500 11px var(--f-mono); fill: var(--muted); }
+.t-name { font: 500 12.5px var(--f-body); fill: var(--ink); }
+.t-note { font: 600 12px var(--f-body); fill: var(--muted); }
+.t-note.ok { fill: var(--ok); } .t-note.ask { fill: var(--ask); } .t-note.bad { fill: var(--bad); }
+.t-strike { text-decoration: line-through; fill: var(--muted); }
+.tree-line { stroke: var(--muted); stroke-width: 1.2; fill: none; opacity: .55; }
+.band-ok { fill: var(--ok-bg); } .band-ask { fill: var(--ask-bg); } .band-plain { fill: var(--sunk); }
+.chat-box { fill: none; stroke: var(--accent); stroke-width: 1.4; stroke-dasharray: 5 4; }
+.mk { fill: var(--surface); stroke: var(--muted); stroke-width: 1.4; }
+.mk.btn { fill: var(--muted); stroke: none; } .mk.allow { fill: var(--ok); stroke: none; }
+.g-title { font: 700 14px var(--f-body); fill: var(--ink); }
+.g-sub { font: 400 12.5px var(--f-body); fill: var(--muted); }
+.g-lane { font: 500 12.5px var(--f-body); fill: var(--ink); }
+.g-lanebg { fill: var(--sunk); }
+.g-count { fill: var(--wait-fill); }
+.g-wait { fill: url(#hatch); }
+.g-hatch { stroke: var(--muted); stroke-width: 1.5; opacity: .45; }
+.g-press { fill: var(--ok); stroke: var(--surface); stroke-width: 2; }
+.g-axis { stroke: var(--muted); stroke-width: 1; }
+.g-tick { font: 500 11px var(--f-mono); fill: var(--muted); }
+.g-mark { font: 700 12.5px var(--f-body); fill: var(--ink); }
+.g-zero { stroke: var(--muted); stroke-dasharray: 3 3; opacity: .7; }
+.r-node { fill: var(--surface); stroke: var(--line); stroke-width: 1.4; }
+.r-node.mid { stroke: var(--ink); stroke-width: 1.8; }
+.r-title { font: 700 14px var(--f-body); fill: var(--ink); }
+.r-sub { font: 400 12.5px var(--f-body); fill: var(--muted); }
+.r-arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+.r-head { fill: var(--muted); }
+.r-chip-ok { fill: var(--ok-bg); } .r-chip-held { fill: var(--held-bg); } .r-chip-ask { fill: var(--ask-bg); }
+.r-label { font: 600 12px var(--f-body); fill: var(--muted); }
+.r-risk { font: 600 12.5px var(--f-body); fill: var(--held); }
+
+/* ---------- where it can see ---------- */
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .tiles { grid-template-columns: minmax(0, 1fr); } }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.tile svg { width: 64px; height: 44px; color: var(--muted); }
+.tile-top { display: flex; justify-content: space-between; align-items: flex-start; }
+.tile p { font-size: 14px; color: var(--muted); }
+.verdict { font: 600 12px/1 var(--f-body); padding: 5px 9px; border-radius: 999px; white-space: nowrap; }
+.v-ok { background: var(--ok-bg); color: var(--ok); } .v-part { background: var(--wait-bg); color: var(--wait); } .v-no { background: var(--bad-bg); color: var(--bad); }
+
+/* ---------- section 3: the checks ---------- */
+.funnel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.fn { display: flex; flex-direction: column; }
+.fn b { font: 800 clamp(2rem, 4.5vw, 3rem)/1 var(--f-display); font-variant-numeric: tabular-nums; }
+.fn span { font-size: 13.5px; color: var(--muted); }
+.fn.one b { color: var(--accent); }
+.fn-arrow { font: 400 28px/1 var(--f-display); color: var(--muted); }
+.sieve { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.sieve > li { display: grid; grid-template-columns: 40px minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; padding: 16px 20px; border-top: 1px solid var(--line); align-items: start; }
+.sieve > li:first-child { border-top: 0; }
+.sv-n { font: 800 22px/1.2 var(--f-display); color: var(--muted); font-variant-numeric: tabular-nums; }
+.sv-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sv-body p { font-size: 14.5px; color: var(--muted); }
+.stops { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+.stops-l { width: 100%; font: 500 11px var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.mb { font: 12.5px/1.3 "Segoe UI", system-ui, sans-serif; padding: 3px 10px; border-radius: 3px; background: var(--btn); border: 1px solid var(--btn-line); color: var(--ink);
+  text-decoration: line-through; text-decoration-color: var(--bad); text-decoration-thickness: 1.5px; }
+.mb.dis { opacity: .45; }
+.mb.cmd { font-family: var(--f-mono); font-size: 11.5px; }
+.tag { font-size: 13px; color: var(--muted); }
+.sieve > li.pass { background: var(--ok-bg); }
+.sieve > li.pass .sv-n { color: var(--ok); }
+@media (max-width: 720px) { .sieve > li { grid-template-columns: 30px minmax(0, 1fr); } .stops { grid-column: 2; } }
+
+/* ---------- section 4: before / after ---------- */
+.fixes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.fix { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .fix { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .fix-text { grid-column: 1 / -1; } }
+@media (max-width: 560px) { .fix { grid-template-columns: minmax(0, 1fr); } }
+.fix-text { display: flex; flex-direction: column; gap: 6px; }
+.fix-text p { font-size: 14.5px; color: var(--muted); }
+.ver { font: 600 12px/1 var(--f-mono); margin-bottom: 8px; display: inline-block; padding: 4px 8px; border-radius: 5px; }
+.ver.old { background: var(--sunk); color: var(--muted); } .ver.new { background: var(--ok-bg); color: var(--ok); }
+.win { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
+.win-bar { font: 500 11px var(--f-mono); color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 10px; }
+.pane { background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pane-l { font: 500 10.5px var(--f-mono); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.pane-c { font: 12px var(--f-mono); overflow-wrap: anywhere; }
+.st { align-self: flex-start; font: 600 12px/1.25 var(--f-body); padding: 3px 8px; border-radius: 999px; }
+.st.ok { background: var(--ok-bg); color: var(--ok); } .st.bad { background: var(--bad-bg); color: var(--bad); }
+.st.held { background: var(--held-bg); color: var(--held); } .st.plain { background: var(--sunk); color: var(--muted); }
+.result { display: flex; flex-wrap: wrap; gap: 10px 26px; align-items: baseline; padding: 16px 20px; border-radius: 12px; background: var(--ok-bg); }
+.result b { font: 800 1.6rem/1 var(--f-display); color: var(--ok); }
+
+/* ---------- section 5: danger ---------- */
+.verdict-box { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; display: flex; flex-direction: column; gap: 8px; }
+.verdict-box .big { font: 800 clamp(1.3rem, 2.6vw, 1.75rem)/1.25 var(--f-display); max-width: 40ch; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 760px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.list-card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.list-card ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.list-card li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; font-size: 15px; line-height: 1.45; }
+.mark { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font: 700 12px/1 var(--f-body); margin-top: 1px; }
+.mark.yes { background: var(--wait-bg); color: var(--wait); } .mark.no { background: var(--ok-bg); color: var(--ok); } .mark.tip { background: var(--ask-bg); color: var(--ask); }
+.slip { display: flex; flex-wrap: wrap; gap: 8px; }
+.slip code { font-size: 13px; padding: 5px 9px; }
+
+/* ---------- section 6: IDEs ---------- */
+.reqs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; counter-reset: req; }
+@media (max-width: 900px) { .reqs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .reqs { grid-template-columns: minmax(0, 1fr); } }
+.req { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+.req::before { counter-increment: req; content: counter(req); font: 800 20px/1 var(--f-display); color: var(--accent); }
+.req p { font-size: 14px; color: var(--muted); }
+.req .set { font: 500 11.5px var(--f-mono); color: var(--ink); }
+.matrix { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.mrow { display: grid; grid-template-columns: minmax(0, 1.05fr) 128px minmax(0, 1.7fr); gap: 18px; padding: 14px 20px; border-top: 1px solid var(--line); align-items: baseline; }
+.mrow:first-child { border-top: 0; }
+.mrow h3 { font-size: 15.5px; }
+.mrow p { font-size: 14.5px; color: var(--muted); }
+@media (max-width: 720px) { .mrow { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; } .mrow p { grid-column: 1 / -1; } }
+.pill { justify-self: start; font: 600 12px/1 var(--f-body); padding: 6px 10px; border-radius: 999px; white-space: nowrap; }
+.p-tested { background: var(--ok); color: var(--surface); } .p-likely { background: var(--ok-bg); color: var(--ok); }
+.p-check { background: var(--wait-bg); color: var(--wait); } .p-maybe { background: var(--ask-bg); color: var(--ask); }
+.p-no { background: var(--bad-bg); color: var(--bad); } .p-own { border: 1.5px solid var(--accent); color: var(--accent); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 760px) { .stats { grid-template-columns: minmax(0, 1fr); } }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+.stat b { font: 800 1.9rem/1.1 var(--f-display); font-variant-numeric: tabular-nums; }
+.stat p { font-size: 14px; color: var(--muted); }
+.stat .src { font: 500 11px var(--f-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.own { border: 1.5px solid var(--accent); border-radius: 14px; padding: 20px 22px; display: flex; flex-direction: column; gap: 8px; background: var(--surface); }
+
+footer { border-top: 1px solid var(--line); }
+footer .wrap { padding-block: 32px 48px; font-size: 13.5px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }
+
+@media (max-width: 940px) { .hero > .hero-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+
+<!-- ======================================================= HERO -->
+<header class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-text">
+      <div class="eyebrow">AutoAccept 1.1 · Windows 10 / 11</div>
+      <h1>How AutoAccept works</h1>
+      <p class="lede">A small card in the corner of your screen. When Copilot asks <q>Run this command?</q>, it presses
+        <b>Allow</b> for you after one second. It doesn't press if the command looks risky or Copilot asks you a real question.
+        Then it calls you instead.</p>
+      <p class="sub">Why it exists: VS Code's own auto-approve sometimes still stops and waits for a click. AutoAccept handles those
+        prompts the same way you would, by pressing the button.</p>
+      <div class="facts">
+        <span class="fact">one .exe · 130 KB</span>
+        <span class="fact">no install</span>
+        <span class="fact">never goes online</span>
+        <span class="fact">~42 MB RAM</span>
+      </div>
+    </div>
+
+    <div class="demo">
+      <div class="screen" aria-label="Demo: a VS Code window with Copilot chat, and the AutoAccept card in the bottom-right corner of the screen">
+        <div class="ide">
+          <div class="ide-bar"><b></b>my-project · Visual Studio Code</div>
+          <div class="ide-body">
+            <div class="editor" aria-hidden="true">
+              <i style="width:62%"></i><i style="width:80%"></i><i style="width:45%"></i><i style="width:70%"></i>
+              <i style="width:30%"></i><i style="width:76%"></i><i style="width:58%"></i><i style="width:66%"></i><i style="width:40%"></i>
+            </div>
+            <div class="chat">
+              <div class="chat-head">Copilot chat</div>
+              <div class="msg-u">find the pictures on my Desktop</div>
+              <div class="msg-c">I'll list them with PowerShell.</div>
+              <div id="slot"><div class="pc"><div class="pc-t">Run <b>pwsh</b> command?</div><div class="pc-cmd">Get-ChildItem ~\Desktop *.png</div><div class="pc-risk">Lists picture files on the Desktop.</div><div class="pc-btns"><span class="b primary">Allow<i class="fill" style="width:40%"></i></span><span class="b">Skip</span></div></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="taskbar" aria-hidden="true"><i></i><i class="code"></i><i></i><i></i></div>
+        <div class="widget" id="widget" data-tone="wait">
+          <svg viewBox="0 0 30 30" width="30" height="30" aria-hidden="true"><circle cx="15" cy="15" r="14" fill="#2DB574"/><path d="M8.5 15.5l4.3 4.3 8.7-9.3" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div>
+            <div class="w-title">AutoAccept <span>1.1</span></div>
+            <div class="w-line"><i></i><span id="wline">“Allow” in Code · 0.6s · click to skip</span></div>
+          </div>
+          <div class="w-bar" id="wbar" style="width:40%"></div>
+        </div>
+      </div>
+      <div class="chips" role="group" aria-label="Show a state of the card">
+        <button class="chip" data-state="watching" aria-pressed="false"><i class="t-ok"></i>Watching</button>
+        <button class="chip" data-state="countdown" aria-pressed="true"><i class="t-wait"></i>Counting down</button>
+        <button class="chip" data-state="accepted" aria-pressed="false"><i class="t-ok"></i>Accepted</button>
+        <button class="chip" data-state="held" aria-pressed="false"><i class="t-held"></i>Needs you</button>
+        <button class="chip" data-state="asks" aria-pressed="false"><i class="t-ask"></i>Copilot asks</button>
+        <button class="chip" data-state="multi" aria-pressed="false"><i class="t-wait"></i>Several at once</button>
+        <button class="chip" data-state="paused" aria-pressed="false"><i class="t-off"></i>Paused</button>
+        <button class="chip play" id="play" aria-pressed="true">Pause tour</button>
+      </div>
+    </div>
+  </div>
+  <div class="wrap">
+    <nav class="toc" aria-label="Sections">
+      <a href="#start"><span>1</span>From prompt to press</a>
+      <a href="#sees"><span>2</span>How it sees the button</a>
+      <a href="#checks"><span>3</span>8 checks before any press</a>
+      <a href="#before"><span>4</span>What was wrong in 1.0</a>
+      <a href="#danger"><span>5</span>Is it dangerous?</a>
+      <a href="#ides"><span>6</span>Other IDEs</a>
+    </nav>
+  </div>
+</header>
+
+<!-- ======================================================= 1. START TO FINISH -->
+<section id="start">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">1 · Start to finish</div>
+      <h2>From prompt to press in about 1.3 seconds</h2>
+      <p>This is what happens to one Copilot prompt, in order. The times on the left are real: measured in the self-test and
+        on a real VS Code window.</p>
+    </div>
+    <ol class="rail">
+      <li class="key"><div class="r-time">0.00 s</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Copilot asks</h3><p>Copilot wants to run a command. VS Code shows a card in the chat with
+          <b>Allow</b> and <b>Skip</b>.</p></div></li>
+      <li><div class="r-time">within 0.6 s</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Scan</h3><p>Every 0.6 seconds AutoAccept lists the open windows of the apps you watch
+          (Code, Cursor, Windsurf…). A window behind other windows or on another monitor counts too.</p></div></li>
+      <li><div class="r-time">0.03–0.15 s / window</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Read the window</h3><p>One question to <b>Windows UI Automation</b> returns every button in the
+          window: its name, its position, and whether it's enabled. Screen readers for blind users work through the same
+          interface. No screenshots, no image recognition.</p></div></li>
+      <li><div class="r-time">same pass</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Filter</h3><p>Every button goes through <a href="#checks">8 checks</a>. In a real VS Code
+          window, 65 buttons go in and one comes out: <code>Allow (Ctrl+Enter)</code>.</p></div></li>
+      <li><div class="r-time">same pass</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Read the prompt</h3><p>It reads the card's text and the chat row that holds the full command.
+          Two things stop it here:</p>
+          <div class="branches">
+            <div class="branch ask"><i class="t-ask"></i><div><b>A question or a choice</b>The card turns blue, you get a
+              notification and a sound, and the taskbar flashes. Nothing is clicked.</div></div>
+            <div class="branch held"><i class="t-held"></i><div><b>A risky command</b> (delete, <code>rm</code>, force-push…)
+              The card turns orange and you get notified. Nothing is clicked.</div></div>
+          </div></div></li>
+      <li><div class="r-time">+ 1.0 s</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Count down</h3><p>The card turns amber and counts down from 1.0. Click it during the countdown
+          to skip.</p></div></li>
+      <li><div class="r-time">at 0.0</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Check again</h3><p>Right before pressing, it reads the prompt again, in case the command or
+          the question changed.</p></div></li>
+      <li class="key"><div class="r-time">≈ 1.1–1.6 s</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Press</h3><p><code>InvokePattern.Invoke()</code> presses the button the way a screen
+          reader would, and your mouse doesn't move. Chromium counts that as a click by you and pulls its window to
+          the front, so for 2.5 s AutoAccept puts it straight back, minimized or behind your window, and returns the
+          focus to you. Time measured from the prompt appearing.</p></div></li>
+      <li><div class="r-time">right after</div><div class="r-dot"></div>
+        <div class="r-body"><h3>Write it down</h3><p>The command, the time and the window go into <code>history.log</code>,
+          which the History window shows. After a hands-off hour you can see everything it accepted or held. Passwords,
+          tokens and keys become <code>[hidden]</code> first, the file lives in <code>%LOCALAPPDATA%</code>,
+          which OneDrive doesn't sync, and entries are deleted after 12 hours.</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ======================================================= 2. HOW IT SEES -->
+<section id="sees">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">2 · UI Automation</div>
+      <h2>How it sees the button</h2>
+      <p>Every Windows app can describe its window as a tree of parts: groups, text, buttons. AutoAccept reads that tree.
+        This is the part of VS Code's tree around a Copilot prompt, taken from a real scan.</p>
+    </div>
+    <figure>
+      <div class="figbox">
+        <svg viewBox="0 0 960 424" style="min-width:760px" role="img" aria-label="The accessibility tree around a Copilot prompt: the VS Code window contains a chat (interactive-session); the chat holds a list row with the full command and the prompt card with the risk summary, the Allow button and the Skip button.">
+          <rect class="chat-box" x="36" y="48" width="916" height="364" rx="10"/>
+          <rect class="band-ask" x="60" y="87" width="884" height="30" rx="6"/>
+          <rect class="band-ok" x="60" y="303" width="884" height="30" rx="6"/>
+          <rect class="band-plain" x="60" y="375" width="884" height="30" rx="6"/>
+          <path class="tree-line" d="M25 36 V66 H44"/>
+          <path class="tree-line" d="M53 72 V138 M53 102 H72 M53 138 H72"/>
+          <path class="tree-line" d="M81 144 V210 M81 174 H100 M81 210 H100"/>
+          <path class="tree-line" d="M109 216 V390 M109 246 H128 M109 282 H128 M109 318 H128 M109 354 H128 M109 390 H128"/>
+          <rect class="mk" x="20" y="25" width="10" height="10" rx="2"/>
+          <rect class="mk" x="48" y="61" width="10" height="10" rx="2"/>
+          <rect class="mk" x="76" y="97" width="10" height="10" rx="2"/>
+          <rect class="mk" x="76" y="133" width="10" height="10" rx="2"/>
+          <rect class="mk btn" x="104" y="169" width="10" height="10" rx="2"/>
+          <rect class="mk" x="104" y="205" width="10" height="10" rx="2"/>
+          <rect class="mk" x="132" y="241" width="10" height="10" rx="2"/>
+          <rect class="mk" x="132" y="277" width="10" height="10" rx="2"/>
+          <rect class="mk allow" x="132" y="313" width="10" height="10" rx="2"/>
+          <rect class="mk btn" x="132" y="349" width="10" height="10" rx="2"/>
+          <rect class="mk btn" x="132" y="385" width="10" height="10" rx="2"/>
+          <text x="38" y="34"><tspan class="t-type">Window</tspan><tspan class="t-name" dx="10">“my-project - Visual Studio Code”</tspan></text>
+          <text x="66" y="70"><tspan class="t-type">Group</tspan><tspan class="t-name" dx="10">interactive-session</tspan></text>
+          <text x="94" y="106"><tspan class="t-type">ListItem</tspan><tspan class="t-name" dx="10">“Chat confirmation required: Run `pwsh` command?: Get-ChildItem …”</tspan></text>
+          <text x="94" y="142"><tspan class="t-type">Group</tspan><tspan class="t-name" dx="10">Tool confirmation carousel</tspan></text>
+          <text x="122" y="178"><tspan class="t-type">Button</tspan><tspan class="t-name" dx="10">“Skip All”</tspan></text>
+          <text x="122" y="214"><tspan class="t-type">Group</tspan><tspan class="t-name" dx="10">Chat Confirmation Dialog · “Run pwsh command?”</tspan></text>
+          <text x="150" y="250"><tspan class="t-type">Edit</tspan><tspan class="t-name t-strike" dx="10">“The editor is not accessible at this time…”</tspan></text>
+          <text x="150" y="286"><tspan class="t-type">Text</tspan><tspan class="t-name" dx="10">“Lists picture files currently on the Desktop.”</tspan></text>
+          <text x="150" y="322"><tspan class="t-type">Button</tspan><tspan class="t-name" dx="10">“Allow (Ctrl+Enter)”</tspan></text>
+          <text x="150" y="358"><tspan class="t-type">Button</tspan><tspan class="t-name" dx="10">“More Actions...”</tspan></text>
+          <text x="150" y="394"><tspan class="t-type">Button</tspan><tspan class="t-name" dx="10">“Proceed without executing this command”</tspan></text>
+          <text class="t-note" x="940" y="34" text-anchor="end">found by EnumWindows · Code.exe</text>
+          <text class="t-note ok" x="940" y="70" text-anchor="end">one Copilot chat · 1.1 keeps chats apart by this</text>
+          <text class="t-note ask" x="932" y="106" text-anchor="end">the full command is read here</text>
+          <text class="t-note" x="932" y="214" text-anchor="end">the prompt card</text>
+          <text class="t-note bad" x="932" y="250" text-anchor="end">the command box: can't be read</text>
+          <text class="t-note" x="932" y="286" text-anchor="end">risk summary: read too</text>
+          <text class="t-note ok" x="932" y="322" text-anchor="end">pressed with Invoke()</text>
+          <text class="t-note" x="932" y="394" text-anchor="end">its Skip: must sit next to Allow</text>
+        </svg>
+      </div>
+      <figcaption>Simplified from a real scan of VS Code 1.139. VS Code shows the command in a code box that Windows can't read,
+        so AutoAccept reads the full command from the chat row instead. The dashed outline is one chat: every chat you have
+        open (side bar, editor tab, own window) is its own <code>interactive-session</code>, and 1.1 uses that to keep chats apart.</figcaption>
+    </figure>
+
+    <div class="sec-head" style="margin-top:12px">
+      <h3>Where it can and can't see</h3>
+    </div>
+    <div class="tiles">
+      <div class="tile">
+        <div class="tile-top">
+          <svg viewBox="0 0 64 44" aria-hidden="true"><rect x="8" y="5" width="48" height="33" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><line x1="8" y1="12" x2="56" y2="12" stroke="currentColor" stroke-width="2"/></svg>
+          <span class="verdict v-ok">works</span>
+        </div>
+        <h3>Window in front</h3><p>The normal case.</p>
+      </div>
+      <div class="tile">
+        <div class="tile-top">
+          <svg viewBox="0 0 64 44" aria-hidden="true"><rect x="4" y="4" width="38" height="27" rx="3" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/><rect x="20" y="13" width="40" height="27" rx="3" fill="var(--sunk)" stroke="currentColor" stroke-width="2"/></svg>
+          <span class="verdict v-ok">works</span>
+        </div>
+        <h3>Behind other windows, other monitor</h3><p>VS Code keeps covered windows up to date (checked in your VS Code 1.147).</p>
+      </div>
+      <div class="tile">
+        <div class="tile-top">
+          <svg viewBox="0 0 64 44" aria-hidden="true"><rect x="12" y="3" width="40" height="24" rx="3" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3"/><line x1="4" y1="40" x2="60" y2="40" stroke="currentColor" stroke-width="2"/><rect x="27" y="33" width="10" height="6" rx="1" fill="currentColor"/></svg>
+          <span class="verdict v-part">partly</span>
+        </div>
+        <h3>Minimized</h3><p>Chromium stops updating a minimized window, so new prompts there can't be seen. The card says so as soon as you minimize; keep it behind other windows instead.</p>
+      </div>
+      <div class="tile">
+        <div class="tile-top">
+          <svg viewBox="0 0 64 44" aria-hidden="true"><rect x="4" y="8" width="24" height="9" rx="2" fill="currentColor"/><rect x="31" y="8" width="24" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="4" y="17" width="56" height="23" rx="2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+          <span class="verdict v-no">no</span>
+        </div>
+        <h3>Chat in a background tab</h3><p>VS Code doesn't draw it, so its buttons don't exist until you open that tab.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= 3. CHECKS -->
+<section id="checks">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">3 · Will it press random buttons?</div>
+      <h2>8 checks before any press</h2>
+      <p>A button is pressed only if it passes all eight, in this order. The right column shows what each check stops,
+        mostly cases met while testing.</p>
+    </div>
+    <div class="funnel" aria-label="A real VS Code window: 65 buttons, 52 enabled and on screen, 1 pressed">
+      <div class="fn"><b>65</b><span>buttons in a real VS Code window</span></div>
+      <div class="fn-arrow" aria-hidden="true">→</div>
+      <div class="fn"><b>52</b><span>enabled and on screen</span></div>
+      <div class="fn-arrow" aria-hidden="true">→</div>
+      <div class="fn one"><b>1</b><span>pressed: <code>Allow (Ctrl+Enter)</code></span></div>
+    </div>
+    <ol class="sieve">
+      <li><div class="sv-n">1</div><div class="sv-body"><h3>It's in a window of an app on your list</h3>
+        <p>Code, Code - Insiders, Cursor, Windsurf, VSCodium. Other apps aren't even looked at.</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="tag">browsers · chat apps · installers · Windows dialogs</span></div></li>
+      <li><div class="sv-n">2</div><div class="sv-body"><h3>It's enabled and on screen</h3><p>Greyed-out and hidden buttons are skipped.</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb dis">Allow</span><span class="tag">(disabled)</span></div></li>
+      <li><div class="sv-n">3</div><div class="sv-body"><h3>Its label is exactly an accept word</h3>
+        <p>Allow, Allow Once, Allow in this Session, Continue, Approve, Accept. Key hints such as <code>(Ctrl+Enter)</code> are ignored.</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb">Delete files</span><span class="mb">Run All</span><span class="mb">Keep</span></div></li>
+      <li><div class="sv-n">4</div><div class="sv-body"><h3>No danger word in the label</h3>
+        <p>delete, remove, discard, overwrite, reset, force, erase…</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb">Accept and overwrite</span></div></li>
+      <li><div class="sv-n">5</div><div class="sv-body"><h3>A Skip / Cancel / Deny button sits right next to it</h3>
+        <p>Real permission prompts always have one. Toolbars don't.</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb">Continue (F5)</span><span class="tag">debugger toolbar, found while testing</span></div></li>
+      <li><div class="sv-n">6</div><div class="sv-body"><h3>In VS Code: it's inside the Copilot chat</h3>
+        <p>No other VS Code button or dialog is ever pressed.</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb">Accept</span><span class="tag">in an extension's pop-up</span></div></li>
+      <li><div class="sv-n">7</div><div class="sv-body"><h3>It isn't a question or a choice</h3>
+        <p>Question cards, radio buttons, checkboxes or extra option buttons mean you decide. You get notified (blue card).</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb">Submit</span><span class="tag">“Which database should I use?”</span></div></li>
+      <li><div class="sv-n">8</div><div class="sv-body"><h3>The command matches none of the 18 risky patterns</h3>
+        <p>If it matches, the prompt is held for you (orange card). You can add your own patterns in Settings.</p></div>
+        <div class="stops"><span class="stops-l">stops</span><span class="mb cmd">rm -rf node_modules</span><span class="mb cmd">Remove-Item -Recurse</span><span class="mb cmd">git push --force</span><span class="mb cmd">git reset --hard</span><span class="mb cmd">DROP TABLE</span><span class="mb cmd">curl … | sh</span></div></li>
+      <li class="pass"><div class="sv-n">✓</div><div class="sv-body"><h3>Passed all 8: one-second countdown, checks 7 and 8 again, then press</h3>
+        <p>On a test page full of decoys (a lone Continue, a disabled Allow, Delete files next to Cancel), no decoy was ever pressed.</p></div>
+        <div class="stops"></div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ======================================================= 4. BEFORE / AFTER -->
+<section id="before">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">4 · 1.0 → 1.1</div>
+      <h2>What was wrong in 1.0</h2>
+      <p>1.0 was built for one VS Code window with one chat. You asked about two windows with two chats each. With that
+        setup, four things went wrong. 1.1 fixes all four.</p>
+    </div>
+
+    <figure>
+      <div class="figbox">
+        <svg viewBox="0 0 900 418" style="min-width:700px" role="img" aria-label="Four prompts appear at the same time. In 1.0 they were pressed one after another, the last at about 5.1 seconds. In 1.1 each has its own countdown and all four were pressed at about 1.25 seconds.">
+          <defs>
+            <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="g-hatch" x1="0" y1="0" x2="0" y2="6"/>
+            </pattern>
+          </defs>
+          <text class="g-title" x="0" y="18">1.0: one at a time</text>
+          <text class="g-sub" x="150" y="18">(worked out from the old code)</text>
+          <rect class="g-lanebg" x="200" y="34" width="672" height="26" rx="4"/>
+          <rect class="g-lanebg" x="200" y="68" width="672" height="26" rx="4"/>
+          <rect class="g-lanebg" x="200" y="102" width="672" height="26" rx="4"/>
+          <rect class="g-lanebg" x="200" y="136" width="672" height="26" rx="4"/>
+          <text class="g-lane" x="186" y="51" text-anchor="end">Window 1 · chat A</text>
+          <text class="g-lane" x="186" y="85" text-anchor="end">Window 1 · chat B</text>
+          <text class="g-lane" x="186" y="119" text-anchor="end">Window 2 · chat A</text>
+          <text class="g-lane" x="186" y="153" text-anchor="end">Window 2 · chat B</text>
+          <rect class="g-count" x="233.6" y="36" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="345.6" cy="47" r="6"/>
+          <rect class="g-wait" x="233.6" y="70" width="280" height="22" rx="3"/>
+          <rect class="g-count" x="513.6" y="70" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="625.6" cy="81" r="6"/>
+          <rect class="g-wait" x="233.6" y="104" width="140" height="22" rx="3"/>
+          <rect class="g-count" x="373.6" y="104" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="485.6" cy="115" r="6"/>
+          <rect class="g-wait" x="233.6" y="138" width="420" height="22" rx="3"/>
+          <rect class="g-count" x="653.6" y="138" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="765.6" cy="149" r="6"/>
+          <text class="g-mark" x="779" y="153">≈ 5.1 s</text>
+          <line class="g-zero" x1="200" y1="30" x2="200" y2="166"/>
+          <line class="g-axis" x1="200" y1="176" x2="872" y2="176"/>
+          <g class="g-tick" text-anchor="middle">
+            <text x="200" y="194">0 s</text><text x="312" y="194">1 s</text><text x="424" y="194">2 s</text><text x="536" y="194">3 s</text>
+            <text x="648" y="194">4 s</text><text x="760" y="194">5 s</text><text x="872" y="194">6 s</text>
+          </g>
+
+          <text class="g-title" x="0" y="230">1.1: every prompt has its own countdown</text>
+          <text class="g-sub" x="290" y="230">(measured in the self-test)</text>
+          <rect class="g-lanebg" x="200" y="244" width="672" height="26" rx="4"/>
+          <rect class="g-lanebg" x="200" y="278" width="672" height="26" rx="4"/>
+          <rect class="g-lanebg" x="200" y="312" width="672" height="26" rx="4"/>
+          <rect class="g-lanebg" x="200" y="346" width="672" height="26" rx="4"/>
+          <text class="g-lane" x="186" y="261" text-anchor="end">Window 1 · chat A</text>
+          <text class="g-lane" x="186" y="295" text-anchor="end">Window 1 · chat B</text>
+          <text class="g-lane" x="186" y="329" text-anchor="end">Window 2 · chat A</text>
+          <text class="g-lane" x="186" y="363" text-anchor="end">Window 2 · chat B</text>
+          <rect class="g-count" x="229.1" y="246" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="341.1" cy="257" r="6"/>
+          <rect class="g-count" x="230.2" y="280" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="342.2" cy="291" r="6"/>
+          <rect class="g-count" x="226.9" y="314" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="338.9" cy="325" r="6"/>
+          <rect class="g-count" x="228" y="348" width="112" height="22" rx="3"/>
+          <circle class="g-press" cx="340" cy="359" r="6"/>
+          <path class="r-arrow" d="M356 250 H362 V366 H356"/>
+          <text class="g-mark" x="372" y="312">all four ≈ 1.25 s</text>
+          <line class="g-zero" x1="200" y1="240" x2="200" y2="376"/>
+          <line class="g-axis" x1="200" y1="386" x2="872" y2="386"/>
+          <g class="g-tick" text-anchor="middle">
+            <text x="200" y="404">0 s</text><text x="312" y="404">1 s</text><text x="424" y="404">2 s</text><text x="536" y="404">3 s</text>
+            <text x="648" y="404">4 s</text><text x="760" y="404">5 s</text><text x="872" y="404">6 s</text>
+          </g>
+        </svg>
+        <div class="legend" style="margin-top:12px">
+          <span><i class="sw wait"></i>waiting in line</span>
+          <span><i class="sw count"></i>1-second countdown</span>
+          <span><i class="sw press"></i>pressed</span>
+        </div>
+      </div>
+      <figcaption><b>Problem 1: one line for everything.</b> Four prompts appear at 0 s. 1.0 kept a single countdown, plus a
+        1.5-second pause per window after each press, so the last prompt waited about 5 seconds. 1.1 gives each prompt its own countdown.
+        In the self-test all four were pressed after 1.24 to 1.27 seconds.</figcaption>
+    </figure>
+
+    <div class="fixes">
+      <div class="fix">
+        <div class="fix-text"><h3>Problem 2: Skip held up the other chat</h3>
+          <p>1.0 grouped prompts by window and button name. Skipping chat A's prompt also skipped every other Allow in that window
+            until chat A's prompt went away. 1.1 tracks each chat separately.</p></div>
+        <div><span class="ver old">1.0</span>
+          <div class="win"><div class="win-bar">Window 1</div><div class="panes">
+            <div class="pane"><span class="pane-l">chat A</span><span class="pane-c">npm run lint</span><span class="st plain">skipped by you</span></div>
+            <div class="pane"><span class="pane-l">chat B</span><span class="pane-c">npm test</span><span class="st bad">skipped too</span></div>
+          </div></div></div>
+        <div><span class="ver new">1.1</span>
+          <div class="win"><div class="win-bar">Window 1</div><div class="panes">
+            <div class="pane"><span class="pane-l">chat A</span><span class="pane-c">npm run lint</span><span class="st plain">skipped by you</span></div>
+            <div class="pane"><span class="pane-l">chat B</span><span class="pane-c">npm test</span><span class="st ok">pressed after 1 s</span></div>
+          </div></div></div>
+      </div>
+
+      <div class="fix">
+        <div class="fix-text"><h3>Problem 3: a risky command next door held a safe one</h3>
+          <p>1.0 read the waiting commands of every chat in the window. A <code>Remove-Item</code> in chat A made chat B's
+            <code>git status</code> look risky too. 1.1 reads only the chat the button is in.</p></div>
+        <div><span class="ver old">1.0</span>
+          <div class="win"><div class="win-bar">Window 1</div><div class="panes">
+            <div class="pane"><span class="pane-l">chat A</span><span class="pane-c">Remove-Item -Recurse .\dist</span><span class="st held">held for you</span></div>
+            <div class="pane"><span class="pane-l">chat B</span><span class="pane-c">git status</span><span class="st bad">held too</span></div>
+          </div></div></div>
+        <div><span class="ver new">1.1</span>
+          <div class="win"><div class="win-bar">Window 1</div><div class="panes">
+            <div class="pane"><span class="pane-l">chat A</span><span class="pane-c">Remove-Item -Recurse .\dist</span><span class="st held">held for you</span></div>
+            <div class="pane"><span class="pane-l">chat B</span><span class="pane-c">git status</span><span class="st ok">pressed after 1 s</span></div>
+          </div></div></div>
+      </div>
+
+      <div class="fix">
+        <div class="fix-text"><h3>Problem 4: a countdown got cut short</h3>
+          <p>If you answered chat A yourself in the middle of its countdown, 1.0 handed the rest of that countdown to chat B, so chat B
+            could be pressed after only 0.8 s. 1.1 gives every new prompt a full second. The command check still ran in 1.0,
+            so only the timing was wrong.</p></div>
+        <div><span class="ver old">1.0</span>
+          <div class="win"><div class="win-bar">Window 1 · example timing</div><div class="panes">
+            <div class="pane"><span class="pane-l">chat A</span><span class="pane-c">npm run format</span><span class="st plain">you answered at 0.5 s</span></div>
+            <div class="pane"><span class="pane-l">chat B</span><span class="pane-c">npm run check</span><span class="st bad">pressed after 0.8 s</span></div>
+          </div></div></div>
+        <div><span class="ver new">1.1</span>
+          <div class="win"><div class="win-bar">Window 1 · example timing</div><div class="panes">
+            <div class="pane"><span class="pane-l">chat A</span><span class="pane-c">npm run format</span><span class="st plain">you answered at 0.5 s</span></div>
+            <div class="pane"><span class="pane-l">chat B</span><span class="pane-c">npm run check</span><span class="st ok">full 1 s countdown</span></div>
+          </div></div></div>
+      </div>
+
+      <div class="fix">
+        <div class="fix-text"><h3>New guard: one press per card</h3>
+          <p>With separate countdowns, a card with both <b>Allow</b> and <b>Allow in this Session</b> could have been pressed twice.
+            The second press would grant more than you asked. 1.1 allows one countdown per card, and the plain Allow wins.</p></div>
+        <div><span class="ver new">1.1</span>
+          <div class="win"><div class="win-bar">chat A · one card</div><div class="panes" style="grid-template-columns:minmax(0,1fr)">
+            <div class="pane"><span class="pane-c">npm run e2e</span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="st ok">Allow: pressed</span><span class="st bad">Allow in this Session: never</span></div></div>
+          </div></div></div>
+        <div></div>
+      </div>
+    </div>
+
+    <div class="result">
+      <b>13 / 13</b><span>checks passed in each of two windows (2 chats each) in the new self-test.</span>
+      <b>0</b><span>risky commands or decoys pressed in the original test.</span>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= 5. DANGER -->
+<section id="danger">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">5 · Risk</div>
+      <h2>Is it dangerous?</h2>
+    </div>
+    <div class="verdict-box">
+      <p class="big">The app itself is harmless. The risk is in the commands it lets through.</p>
+      <p class="sub">Using AutoAccept is like clicking Allow without reading the command, except it reads the command first
+        and stops the risky-looking ones.</p>
+    </div>
+
+    <figure>
+      <div class="figbox">
+        <svg viewBox="0 0 920 262" style="min-width:700px" role="img" aria-label="Copilot asks to run a command; the permission prompt decides; your PC runs it only if Allow is pressed. AutoAccept decides at the prompt: safe-looking commands are pressed after 1 second, risky patterns and questions are left for you.">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path class="r-head" d="M0 0 L10 5 L0 10 z"/>
+            </marker>
+          </defs>
+          <rect class="r-node" x="10" y="20" width="210" height="76" rx="12"/>
+          <text class="r-title" x="115" y="53" text-anchor="middle">Copilot agent</text>
+          <text class="r-sub" x="115" y="75" text-anchor="middle">decides what to run</text>
+          <rect class="r-node mid" x="355" y="20" width="210" height="76" rx="12"/>
+          <text class="r-title" x="460" y="53" text-anchor="middle">Permission prompt</text>
+          <text class="r-sub" x="460" y="75" text-anchor="middle">Allow · Skip</text>
+          <rect class="r-node" x="700" y="20" width="210" height="76" rx="12"/>
+          <text class="r-title" x="805" y="53" text-anchor="middle">Your PC runs it</text>
+          <text class="r-sub" x="805" y="75" text-anchor="middle">files, git, packages…</text>
+          <line class="r-arrow" x1="222" y1="58" x2="351" y2="58" marker-end="url(#ah)"/>
+          <text class="r-label" x="287" y="48" text-anchor="middle">asks to run</text>
+          <line class="r-arrow" x1="567" y1="58" x2="696" y2="58" marker-end="url(#ah)"/>
+          <text class="r-label" x="632" y="48" text-anchor="middle">only if allowed</text>
+          <text class="r-risk" x="115" y="124" text-anchor="middle">the real risk is here:</text>
+          <text class="r-risk" x="115" y="142" text-anchor="middle">what the command does</text>
+          <path class="r-arrow" d="M460 98 V146"/>
+          <path class="r-arrow" d="M460 146 H225 V176" marker-end="url(#ah)"/>
+          <path class="r-arrow" d="M460 146 V176" marker-end="url(#ah)"/>
+          <path class="r-arrow" d="M460 146 H695 V176" marker-end="url(#ah)"/>
+          <text class="r-label" x="472" y="128">AutoAccept decides here</text>
+          <rect class="r-chip-ok" x="110" y="180" width="230" height="62" rx="10"/>
+          <text class="r-title" x="225" y="206" text-anchor="middle">Looks safe</text>
+          <text class="r-sub" x="225" y="226" text-anchor="middle">pressed after 1 s, logged</text>
+          <rect class="r-chip-held" x="345" y="180" width="230" height="62" rx="10"/>
+          <text class="r-title" x="460" y="206" text-anchor="middle">Risky pattern</text>
+          <text class="r-sub" x="460" y="226" text-anchor="middle">left for you, notified</text>
+          <rect class="r-chip-ask" x="580" y="180" width="230" height="62" rx="10"/>
+          <text class="r-title" x="695" y="206" text-anchor="middle">Question or choices</text>
+          <text class="r-sub" x="695" y="226" text-anchor="middle">left for you, notified</text>
+        </svg>
+      </div>
+      <figcaption>AutoAccept only sits at the gate. It can't make Copilot run anything Copilot didn't ask for. What it changes is
+        who reads the safe-looking commands before they run.</figcaption>
+    </figure>
+
+    <div class="cols">
+      <div class="list-card">
+        <h3>What it can do</h3>
+        <ul>
+          <li><span class="mark yes">!</span><span>Press Allow, Continue, Approve or Accept on prompts in the apps on your list.</span></li>
+          <li><span class="mark yes">!</span><span>Let Copilot run commands you didn't read first. That's the point of the app, and it's also the risk.</span></li>
+        </ul>
+        <h3 style="margin-top:6px">What it can't do</h3>
+        <ul>
+          <li><span class="mark no">✓</span><span>Press anything outside Copilot chat in VS Code, or any button with no Skip / Cancel next to it.</span></li>
+          <li><span class="mark no">✓</span><span>Answer questions or choose between options.</span></li>
+          <li><span class="mark no">✓</span><span>Touch browsers, other apps, or Windows admin (UAC) prompts. Those appear on a separate secure screen.</span></li>
+          <li><span class="mark no">✓</span><span>Go online. It has no network code at all.</span></li>
+          <li><span class="mark no">✓</span><span>Save recognisable passwords, tokens or keys: they become [hidden] before the history is written.</span></li>
+          <li><span class="mark no">✓</span><span>Ask for admin rights, install anything, or record your keystrokes.</span></li>
+        </ul>
+      </div>
+      <div class="list-card">
+        <h3>What can still slip through</h3>
+        <p class="sub" style="font-size:14.5px">It matches patterns. It doesn't understand code. These pass if the script inside does damage:</p>
+        <div class="slip"><code>.\cleanup.ps1</code><code>python reset_db.py</code><code>npm run clean</code><code>node scripts/wipe.js</code></div>
+        <h3 style="margin-top:6px">Using it safely</h3>
+        <ul>
+          <li><span class="mark tip">1</span><span>Work in a git repo, so any change can be undone.</span></li>
+          <li><span class="mark tip">2</span><span>Keep “Hold risky commands” on, and add patterns for your own scripts.</span></li>
+          <li><span class="mark tip">3</span><span>Look at History after hands-off time.</span></li>
+          <li><span class="mark tip">4</span><span>Pause with <code>Ctrl+Alt+P</code> for sensitive work (production servers, secrets).</span></li>
+          <li><span class="mark tip">5</span><span>Don't run VS Code as administrator.</span></li>
+        </ul>
+        <p class="sub" style="font-size:13.5px">The first time, Windows SmartScreen may warn about the .exe. That's because it isn't
+          code-signed, not because anything was found in it.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================= 6. OTHER IDES -->
+<section id="ides">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="eyebrow">6 · Other IDEs</div>
+      <h2>Would it work in 10 other IDEs?</h2>
+      <p>Nothing in AutoAccept is specific to Copilot except its default settings. An IDE works if it has these four things:</p>
+    </div>
+    <div class="reqs">
+      <div class="req"><h3>Windows can read its buttons</h3><p>The IDE exposes its UI to UI Automation, like it would for a screen reader.</p><span class="set">check: right-click → Scan report</span></div>
+      <div class="req"><h3>An accept label</h3><p>Allow, Accept, Approve, Continue… or whatever the IDE uses.</p><span class="set">Settings → Buttons to press</span></div>
+      <div class="req"><h3>A “no” button next to it</h3><p>Skip, Cancel, Reject, Deny… so toolbars are never pressed.</p><span class="set">settings.json → declineLabels</span></div>
+      <div class="req"><h3>Readable command text</h3><p>So the risky-command filter has something to check.</p><span class="set">else: Hold prompts it can't read</span></div>
+    </div>
+
+    <div class="matrix">
+      <div class="mrow"><h3>VS Code + GitHub Copilot</h3><span class="pill p-tested">tested</span><p>Checked on the real app (VS Code 1.139) and in both self-tests.</p></div>
+      <div class="mrow"><h3>VS Code Insiders · VSCodium</h3><span class="pill p-likely">should work</span><p>Same chat UI, watched by default. Not tested.</p></div>
+      <div class="mrow"><h3>Cursor · Windsurf</h3><span class="pill p-check">check first</span><p>Watched by default, but they draw their own agent prompts with their own button names. Run a Scan report on one prompt and add labels if needed.</p></div>
+      <div class="mrow"><h3>Visual Studio 2022</h3><span class="pill p-check">needs setup</span><p>Add <code>devenv</code> to Apps to watch, plus its button names. Classic Windows apps usually expose buttons well. Not tested.</p></div>
+      <div class="mrow"><h3>JetBrains (IntelliJ, PyCharm, Rider…)</h3><span class="pill p-maybe">uncertain</span><p>Java UI. Windows tools see Java apps through the Java Access Bridge, so the buttons may not show up at all. A Scan report tells you in one click.</p></div>
+      <div class="mrow"><h3>Zed and other GPU-drawn editors</h3><span class="pill p-maybe">unlikely</span><p>They paint their own UI. If a Scan report lists no buttons, there's nothing to press.</p></div>
+      <div class="mrow"><h3>Agents in a terminal (Claude Code, Codex, Aider)</h3><span class="pill p-no">no</span><p>Their questions are text in a terminal, not buttons. Use their own permission settings instead.</p></div>
+      <div class="mrow"><h3>Browser IDEs (Codespaces, Replit)</h3><span class="pill p-no">not advised</span><p>Possible by watching the browser with a window-title filter, but then a whole browser is in play.</p></div>
+      <div class="mrow"><h3>Your own IDE</h3><span class="pill p-own">yes, if…</span><p>It uses real buttons labelled Allow / Skip and shows the command as text. See the tip below.</p></div>
+    </div>
+
+    <div class="sec-head" style="margin-top:8px"><h3>Ten IDE windows open at once</h3>
+      <p class="sub">Works. Every window is read in turn, so more windows make each sweep a little slower. Each prompt still gets its own countdown.</p></div>
+    <div class="stats">
+      <div class="stat"><span class="src">measured</span><b>0.15 s</b><p>to read one busy VS Code window (65 buttons)</p></div>
+      <div class="stat"><span class="src">estimate</span><b>~1.5 s</b><p>for one sweep over 10 busy windows, so a prompt is noticed within about 2 s, then the 1 s countdown</p></div>
+      <div class="stat"><span class="src">measured</span><b>42 MB · 2%</b><p>memory and CPU (of one core) while watching one VS Code window</p></div>
+    </div>
+
+    <div class="own">
+      <div class="eyebrow">Tip for your own IDE</div>
+      <p><b>Make your prompts easy to automate, and safe to automate.</b> Use real <code>&lt;button&gt;</code> elements labelled
+        “Allow” and “Skip”. Keep the command in plain text near the buttons, not only inside a code editor or canvas. Give the chat
+        container a stable element, like VS Code's <code>interactive-session</code>. Best of all, build an auto-approve setting
+        with allow and deny lists, so nobody needs a tool like this.</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>AutoAccept 1.1.0 · Windows 10 / 11 · source in your private repo <a href="https://github.com/goki62/AutoAccept">github.com/goki62/AutoAccept</a></span>
+    <span>Facts on this page come from the source code, the self-tests (November 2026) and a read-only scan of VS Code 1.139. Estimates are marked.</span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var widget = document.getElementById('widget');
+  var line = document.getElementById('wline');
+  var bar = document.getElementById('wbar');
+  var slot = document.getElementById('slot');
+  var playBtn = document.getElementById('play');
+  var chips = Array.prototype.slice.call(document.querySelectorAll('[data-state]'));
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var CMD = 'Get-ChildItem ~\\Desktop *.png';
+  var scenes = {
+    idle: '<div class="typing">Copilot is working…</div>',
+    prompt: '<div class="pc"><div class="pc-t">Run <b>pwsh</b> command?</div><div class="pc-cmd">' + CMD + '</div>' +
+            '<div class="pc-risk">Lists picture files on the Desktop.</div><div class="pc-btns"><span class="b primary">Allow<i class="fill"></i></span>' +
+            '<span class="b">Skip</span></div></div>',
+    done: '<div class="pc ok"><div class="pc-t">Ran <b>pwsh</b> command</div><div class="pc-cmd">' + CMD + '</div>' +
+          '<div class="pc-flag">Allowed by AutoAccept · written to History</div></div>',
+    risky: '<div class="pc held"><div class="pc-t">Run <b>pwsh</b> command?</div><div class="pc-cmd">Remove-Item -Recurse -Force .\\dist</div>' +
+           '<div class="pc-risk">Deletes the dist folder.</div><div class="pc-btns"><span class="b primary">Allow</span><span class="b">Skip</span></div>' +
+           '<div class="pc-flag">Left for you: matches “Remove-Item”</div></div>',
+    question: '<div class="pc ask"><div class="pc-t">Which database should I use?</div>' +
+              '<span class="opt"><i></i>PostgreSQL</span><span class="opt"><i></i>SQLite</span><span class="opt"><i></i>Decide later</span>' +
+              '<div class="pc-btns"><span class="b">Skip</span><span class="b primary">Submit</span></div><div class="pc-flag">Never answered for you</div></div>',
+    multi: '<div class="mini"><span class="mini-l">chat A</span><span class="mini-c">npm run build</span><span class="b primary">Allow<i class="fill"></i></span></div>' +
+           '<div class="mini"><span class="mini-l">chat B</span><span class="mini-c">npm test</span><span class="b primary">Allow<i class="fill"></i></span></div>' +
+           '<div class="more">+ 2 more in window 2, counting down at the same time</div>'
+  };
+  var states = {
+    watching:  { tone: 'ok',   scene: 'idle',     text: 'Watching Code · 2 windows' },
+    countdown: { tone: 'wait', scene: 'prompt',   count: true, text: function (s) { return '“Allow” in Code · ' + s + 's · click to skip'; } },
+    accepted:  { tone: 'ok',   scene: 'done',     text: '✓ Accepted “Allow” in Code' },
+    held:      { tone: 'held', scene: 'risky',    text: 'Needs you: “Remove-Item” in Code · click to open' },
+    asks:      { tone: 'ask',  scene: 'question', text: 'Copilot asks: Which database should I use? · click to open' },
+    multi:     { tone: 'wait', scene: 'multi',    count: true, text: function (s) { return '4 prompts · ' + s + 's · click to skip all'; } },
+    paused:    { tone: 'off',  scene: 'idle',     text: 'Paused · click ▶ to resume' }
+  };
+  var tour = [['watching', 2200], ['countdown', 0], ['accepted', 1900], ['held', 3000], ['asks', 3000],
+              ['multi', 0], ['accepted', 1700], ['paused', 1900]];
+  var step = 1, auto = !reduce, timer = 0, raf = 0;
+
+  function setText(st, secs) { line.textContent = typeof st.text === 'function' ? st.text(secs) : st.text; }
+  function setFill(p) {
+    bar.style.width = (p * 100) + '%';
+    var fills = slot.querySelectorAll('.fill');
+    for (var i = 0; i < fills.length; i++) fills[i].style.width = (p * 100) + '%';
+  }
+  function stop() { clearTimeout(timer); cancelAnimationFrame(raf); }
+  function show(key) {
+    stop();
+    var st = states[key];
+    widget.setAttribute('data-tone', st.tone);
+    slot.innerHTML = scenes[st.scene];
+    chips.forEach(function (c) { c.setAttribute('aria-pressed', c.getAttribute('data-state') === key ? 'true' : 'false'); });
+    setFill(0);
+    if (!st.count) {
+      setText(st);
+      if (auto) timer = setTimeout(next, tour[step][1]);
+      return;
+    }
+    if (reduce) { setText(st, '0.6'); setFill(0.4); return; }
+    var t0 = performance.now();
+    setText(st, '1.0');
+    var tick = function (now) {
+      var p = Math.min(1, (now - t0) / 1000);
+      setText(st, (1 - p).toFixed(1));
+      setFill(p);
+      if (p < 1) { raf = requestAnimationFrame(tick); return; }
+      timer = setTimeout(function () { if (auto) next(); else show(key); }, auto ? 150 : 800);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+  function next() { step = (step + 1) % tour.length; show(tour[step][0]); }
+  function updatePlay() {
+    playBtn.textContent = auto ? 'Pause tour' : 'Play tour';
+    playBtn.setAttribute('aria-pressed', auto ? 'true' : 'false');
+  }
+  chips.forEach(function (c) {
+    c.addEventListener('click', function () { auto = false; updatePlay(); show(c.getAttribute('data-state')); });
+  });
+  playBtn.addEventListener('click', function () {
+    auto = !auto; updatePlay();
+    if (auto) next(); else stop();
+  });
+  updatePlay();
+  if (auto) show('countdown');
+})();
+</script>
+</body>
+</html>

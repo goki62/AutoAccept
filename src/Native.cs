@@ -31,6 +31,35 @@ namespace AutoAccept
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        public const uint GW_HWNDPREV = 3, GA_ROOTOWNER = 3;
+        public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+
+        public static bool IsTopmost(IntPtr h) { return (GetWindowLong(h, -20) & 0x8) != 0; }   // GWL_EXSTYLE, WS_EX_TOPMOST
+        public const int SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7;
+
+        public static string ClassName(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return "";
+            var sb = new StringBuilder(256);
+            GetClassName(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        /// <summary>The root (top-level owner) of the foreground window is <paramref name="hwnd"/>.</summary>
+        public static bool IsForeground(IntPtr hwnd)
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            IntPtr r = GetAncestor(fg, GA_ROOTOWNER);
+            return fg == hwnd || r == hwnd;
+        }
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);

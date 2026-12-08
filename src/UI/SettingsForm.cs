@@ -19,8 +19,8 @@ namespace AutoAccept
         readonly bool startupWas;
         int y, innerW;
 
-        CheckBox chkEnabled, chkMinimized, chkStartup, chkChatOnly, chkDecline, chkFilter, chkNoText, chkSound, chkFlash;
-        NumericUpDown numDelay;
+        CheckBox chkEnabled, chkMinimized, chkStartup, chkChatOnly, chkDecline, chkFilter, chkNoText, chkOrgRequired, chkSound, chkFlash, chkLogText;
+        NumericUpDown numDelay, numKeepHours;
         TextBox txtHotkey, txtPatterns, txtProcesses, txtLabels;
 
         public SettingsForm(Config cfg, AppFiles files, float k)
@@ -83,12 +83,25 @@ namespace AutoAccept
                  "one per line, case-insensitive). On a match AutoAccept leaves the prompt for you and shows a notification.", true);
             txtPatterns = Multi(180, true);
             chkNoText = Check("Also hold prompts whose text can't be read");
+            chkOrgRequired = Check("VS Code: also accept prompts “your organization requires you to approve”");
+            Note("VS Code shows that sentence when managed (admin) settings require a person to approve the request. " +
+                 "Off: those are always left to you.", true);
 
             Section("When something needs you");
             Note("Copilot asks a question or offers choices (never answered for you), or a risky command is held: " +
                  "a Windows notification appears, and clicking it or the card jumps straight to the IDE.", false);
             chkSound = Check("Play a sound");
             chkFlash = Check("Flash the IDE's taskbar button until I look at it");
+
+            Section("History");
+            chkLogText = Check("Save the command text in the history");
+            Note("Passwords, tokens and keys are always replaced by [hidden] before anything is saved. Off: only what " +
+                 "was pressed, where and when.", true);
+            numKeepHours = Number("Keep history for (hours)", 1, Config.MaxKeepHistoryHours, 1, 0);
+            Note("12 = half a day, 168 = a week. Older entries are deleted when AutoAccept starts and about once a " +
+                 "minute while it runs. Saved in " + Path.GetDirectoryName(files.LogPath) + (files.IsDefaultConfig
+                 ? ", which OneDrive doesn't sync. History window → Clear history deletes it all."
+                 : ". History window → Clear history deletes it all."), false);
 
             Section("Apps and buttons");
             Note("Apps to watch: process names without .exe, one per line. VS Code is “Code”. Add your own IDE here " +
@@ -208,8 +221,11 @@ namespace AutoAccept
             chkFilter.Checked = c.CommandFilter;
             txtPatterns.Text = string.Join("\r\n", c.CommandDenyPatterns);
             chkNoText.Checked = c.BlockWhenNoText;
+            chkOrgRequired.Checked = c.AcceptOrgRequired;
             chkSound.Checked = c.NotifySound;
             chkFlash.Checked = c.FlashTaskbar;
+            chkLogText.Checked = c.LogCommandText;
+            numKeepHours.Value = Math.Max(numKeepHours.Minimum, Math.Min(numKeepHours.Maximum, c.KeepHistoryHours));
             txtProcesses.Text = string.Join("\r\n", c.Processes);
             txtLabels.Text = string.Join("\r\n", c.AcceptLabels);
         }
@@ -237,8 +253,11 @@ namespace AutoAccept
             c.CommandFilter = chkFilter.Checked;
             c.CommandDenyPatterns = Lines(txtPatterns);
             c.BlockWhenNoText = chkNoText.Checked;
+            c.AcceptOrgRequired = chkOrgRequired.Checked;
             c.NotifySound = chkSound.Checked;
             c.FlashTaskbar = chkFlash.Checked;
+            c.LogCommandText = chkLogText.Checked;
+            c.KeepHistoryHours = (int)numKeepHours.Value;
             c.Processes = Lines(txtProcesses);
             c.AcceptLabels = Lines(txtLabels);
 

@@ -17,10 +17,16 @@ namespace AutoAccept
             isDecision = false;
             c.Text = PromptText.Read(c, cfg);
             if (c.ChoiceCount >= 2) { isDecision = true; return "it offers " + c.ChoiceCount + " choices"; }
+            // VS Code: "Assisted permissions didn't review this request because your organization requires
+            // you to approve it." Left to the user unless acceptOrgRequired is on.
+            if (!cfg.AcceptOrgRequired && c.Text.IndexOf(OrgRequired, StringComparison.OrdinalIgnoreCase) >= 0)
+                return "your organization requires your approval";
             if (!cfg.CommandFilter) return null;
             if (c.Text.Length == 0) return cfg.BlockWhenNoText ? "unreadable prompt" : null;
-            return Check(c.Text, cfg);
+            return Check(c.Text, cfg);   // null with RiskPending set: the caller waits for VS Code's risk check
         }
+
+        const string OrgRequired = "your organization requires you to approve";
 
         /// <summary>The text matched by the first commandDenyPatterns entry that hits, or null.</summary>
         public static string Check(string text, Config cfg)
@@ -53,6 +59,8 @@ namespace AutoAccept
         {
             var parts = new List<string>();
             c.ChoiceCount = 0;
+            c.ChoiceNames.Clear();
+            c.RiskPending = false;
             try { ReadCard(c, cfg, parts); }
             catch (ElementNotAvailableException) { }
             catch (InvalidOperationException) { }
@@ -72,6 +80,7 @@ namespace AutoAccept
             Native.GetWindowRect(c.Window.Hwnd, out wr);
             double winArea = (double)(wr.Right - wr.Left) * (wr.Bottom - wr.Top);
             bool bigWindow = wr.Right - wr.Left > 700 || wr.Bottom - wr.Top > 500;
+            bool vsCard = InVsCodeConfirmation(c.Button.Element);
 
             AutomationElement anc = walker.GetParent(c.Button.Element);
             if (c.Decline != null && c.Decline.HasBounds)
@@ -91,7 +100,7 @@ namespace AutoAccept
                 SWRect r = anc.Current.BoundingRectangle;
                 if (bigWindow && !r.IsEmpty && r.Width * r.Height > 0.5 * winArea) return; // that's the IDE, not a prompt
                 int before = parts.Count;
-                c.ChoiceCount = CollectText(anc, c, cfg, parts);
+                c.ChoiceCount = CollectText(anc, c, cfg, parts, vsCard);
                 if (parts.Count > before || IsTop(anc, c.Window.Hwnd)) return;
                 anc = walker.GetParent(anc);
             }
@@ -105,29 +114,42 @@ namespace AutoAccept
 
         /// <summary>Adds the names and values of everything in the subtree (except buttons and their contents)
         /// to <paramref name="parts"/>. Returns how many choices the prompt offers: radio buttons, checkboxes,
-        /// drop-downs, list options, and buttons other than accept / decline / "More Actions" / "details".</summary>
-        static int CollectText(AutomationElement anc, Candidate c, Config cfg, List<string> parts)
+        /// drop-downs, list options, and buttons other than accept / decline / "More Actions" / "details".
+        /// On a VS Code confirmation card (<paramref name="vsCard"/>) only buttons in the Allow / Skip row
+        /// count: the file chips, diff and expand buttons in the message and the title-bar toolbar are not
+        /// answers, and its lists are lists of changed files.</summary>
+        static int CollectText(AutomationElement anc, Candidate c, Config cfg, List<string> parts, bool vsCard)
         {
             var req = new CacheRequest();
             req.Add(AutomationElement.NameProperty);
             req.Add(AutomationElement.ControlTypeProperty);
             req.Add(AutomationElement.BoundingRectangleProperty);
+            req.Add(AutomationElement.ClassNameProperty);
             req.Add(ValuePattern.ValueProperty);
             AutomationElementCollection all;
             using (req.Activate()) all = anc.FindAll(TreeScope.Subtree, Condition.TrueCondition);
 
             var buttonRects = new List<SWRect>();
             int choices = 0;
+            c.ChoiceNames.Clear();
             foreach (AutomationElement e in all)
             {
                 var ct = e.GetCachedPropertyValue(AutomationElement.ControlTypeProperty) as ControlType;
                 object r = e.GetCachedPropertyValue(AutomationElement.BoundingRectangleProperty);
+                string name = e.GetCachedPropertyValue(AutomationElement.NameProperty) as string ?? "";
+                string cls = e.GetCachedPropertyValue(AutomationElement.ClassNameProperty) as string ?? "";
+                if (IsRiskLoading(cls, name)) c.RiskPending = true;
                 bool isButton = ct == ControlType.Button || ct == ControlType.SplitButton;
                 if (isButton && r is SWRect) buttonRects.Add((SWRect)r);
-                if (ct == ControlType.RadioButton || ct == ControlType.CheckBox || ct == ControlType.ComboBox || ct == ControlType.ListItem)
-                    choices++;
-                else if (isButton && IsOptionButton(Rules.Normalize(e.GetCachedPropertyValue(AutomationElement.NameProperty) as string), c, cfg))
-                    choices++;
+                bool choice;
+                if (ct == ControlType.RadioButton || ct == ControlType.CheckBox || ct == ControlType.ComboBox) choice = true;
+                else if (ct == ControlType.ListItem) choice = !vsCard;
+                else if (isButton && IsOptionButton(Rules.Normalize(name), c, cfg))
+                    choice = !vsCard || (r is SWRect && SameRow((SWRect)r, c.Button.Bounds));
+                else choice = false;
+                if (!choice) continue;
+                choices++;
+                c.ChoiceNames.Add((ct != null ? ct.ProgrammaticName.Replace("ControlType.", "") : "?") + " “" + name + "”");
             }
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -156,6 +178,44 @@ namespace AutoAccept
             return true;
         }
 
+        /// <summary>The button sits in a VS Code chat confirmation card ("chat-confirmation-widget",
+        /// "chat-confirmation-widget2" in 1.14x). Copilot's questions use a different card (question carousel).</summary>
+        static bool InVsCodeConfirmation(AutomationElement el)
+        {
+            try
+            {
+                TreeWalker walker = TreeWalker.RawViewWalker;
+                AutomationElement e = walker.GetParent(el);
+                for (int i = 0; e != null && i < 14; i++)
+                {
+                    string cls = e.Current.ClassName ?? "";
+                    if (cls.IndexOf("chat-confirmation-widget", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                    if (cls.IndexOf("interactive-session", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+                    e = walker.GetParent(e);
+                }
+            }
+            catch (ElementNotAvailableException) { }
+            catch (InvalidOperationException) { }
+            return false;
+        }
+
+        /// <summary>Same row as the accept button: vertical centres closer than ~0.6 button heights.</summary>
+        static bool SameRow(SWRect r, SWRect accept)
+        {
+            if (r.IsEmpty || accept.IsEmpty) return true;   // can't tell: count it, as before
+            double h = Math.Max(accept.Height, 12);
+            return Math.Abs((r.Y + r.Height / 2) - (accept.Y + accept.Height / 2)) <= 0.6 * h;
+        }
+
+        /// <summary>VS Code's risk badge while it is still working: &lt;span class="tool-risk-badge loading"&gt;
+        /// with the text "Assessing risk…". The verdict replaces it after a moment.</summary>
+        static bool IsRiskLoading(string cls, string name)
+        {
+            if (cls.IndexOf("tool-risk-badge", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                cls.IndexOf("loading", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return name.StartsWith("Assessing risk", StringComparison.OrdinalIgnoreCase);
+        }
+
         static bool InsideAny(SWRect r, List<SWRect> rects)
         {
             if (r.IsEmpty) return false;
@@ -170,6 +230,10 @@ namespace AutoAccept
             if (string.IsNullOrWhiteSpace(s)) return;
             s = s.Trim();
             if (s.StartsWith("The editor is not accessible", StringComparison.OrdinalIgnoreCase)) return;
+            // VS Code labels the whole card "Chat Confirmation Dialog <title> <message>"
+            const string CardLabel = "Chat Confirmation Dialog ";
+            if (s.StartsWith(CardLabel, StringComparison.OrdinalIgnoreCase)) s = s.Substring(CardLabel.Length).Trim();
+            if (s.Length == 0) return;
             if (seen.Add(s)) parts.Add(s);
         }
 

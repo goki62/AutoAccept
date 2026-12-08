@@ -30,7 +30,8 @@ function Get-TestTitles {
 
 Stop-TestEdge
 Start-Sleep -Milliseconds 800
-if (Test-Path -LiteralPath $profile) { Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue }
+# .NET instead of Remove-Item: PowerShell 5.1's Remove-Item fails on 8.3 paths such as C:\Users\USERNA~1\...\Temp.
+if ([IO.Directory]::Exists($profile)) { try { [IO.Directory]::Delete($profile, $true) } catch { } }
 
 # The test copy: its own name (AUTOACCEPT_INSTANCE), settings (test-config.json) and log, so it runs
 # next to your normal AutoAccept without touching it.

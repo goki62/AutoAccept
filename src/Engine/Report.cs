@@ -55,6 +55,7 @@ namespace AutoAccept
 
                 var rows = new List<KeyValuePair<ButtonInfo, string>>();
                 var texts = new Dictionary<ButtonInfo, string>();
+                var notes = new Dictionary<ButtonInfo, string>();
                 foreach (ButtonInfo b in buttons)
                 {
                     string verdict = Rules.Verdict(b, interactive, c);
@@ -78,7 +79,10 @@ namespace AutoAccept
                         string reason = CommandGuard.Inspect(cand, c, out isDecision);
                         if (isDecision) verdict = "YOUR DECISION (" + reason + ")";
                         else if (reason != null) verdict = "NEEDS YOU (matches “" + reason + "”)";
+                        else if (cand.RiskPending && c.CommandFilter) verdict = "WOULD CLICK (once VS Code's risk check is done)";
                         texts[b] = cand.Text;
+                        if (cand.ChoiceNames.Count > 0)
+                            notes[b] = "counted as choices (2+ = your decision): " + string.Join(", ", cand.ChoiceNames);
                     }
                     rows.Add(new KeyValuePair<ButtonInfo, string>(b, verdict));
                 }
@@ -90,7 +94,7 @@ namespace AutoAccept
                 }
                 catch (Exception) { }
 
-                foreach (var row in rows.OrderByDescending(r => r.Value == "WOULD CLICK" || r.Value.StartsWith("NEEDS YOU") || r.Value.StartsWith("YOUR DECISION")))
+                foreach (var row in rows.OrderByDescending(r => r.Value.StartsWith("WOULD CLICK") || r.Value.StartsWith("NEEDS YOU") || r.Value.StartsWith("YOUR DECISION")))
                 {
                     ButtonInfo b = row.Key;
                     string pos = b.HasBounds
@@ -101,6 +105,8 @@ namespace AutoAccept
                     string text;
                     if (texts.TryGetValue(b, out text))
                         sb.AppendLine("      prompt text: " + (text.Length == 0 ? "(nothing readable)" : Clean(text, 600)));
+                    string note;
+                    if (notes.TryGetValue(b, out note)) sb.AppendLine("      " + Clean(note, 400));
                 }
                 sb.AppendLine();
             }
@@ -109,7 +115,7 @@ namespace AutoAccept
 
         static string Clean(string s, int max)
         {
-            s = (s ?? "").Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
+            s = Secrets.Hide((s ?? "").Replace("\r", " ").Replace("\n", " ").Replace("\t", " "));
             return s.Length > max ? s.Substring(0, max - 1) + "…" : s;
         }
     }

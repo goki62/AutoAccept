@@ -102,8 +102,7 @@ namespace AutoAccept
                 default: return null;
             }
             DateTime t;
-            if (!DateTime.TryParseExact(m.Groups["t"].Value, TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out t))
-                return null;
+            if (!TryParseTime(m.Groups["t"].Value, out t)) return null;
 
             string rest = m.Groups["rest"].Value, window = "", text = "";
             int wi = rest.LastIndexOf("  | window: ", StringComparison.Ordinal);
@@ -120,6 +119,100 @@ namespace AutoAccept
             e.Text = text.Trim();
             e.Window = window.Trim();
             return e;
+        }
+
+        // ------------------------------------------------------------------ keeping the file tidy
+        // Callers serialise access to the file (Scanner's logLock).
+
+        /// <summary>Moves the history from where 1.0 kept it (next to the exe) to <paramref name="newPath"/>.
+        /// Clean() then hides the secrets in it.</summary>
+        public static void Move(string oldPath, string newPath)
+        {
+            try { Directory.CreateDirectory(Path.GetDirectoryName(newPath)); } catch { }
+            if (oldPath == null) return;
+            foreach (string suffix in new[] { ".old", "" })
+            {
+                string from = oldPath + suffix, to = newPath + suffix;
+                try
+                {
+                    if (!File.Exists(from)) continue;
+                    string moved = File.ReadAllText(from, Encoding.UTF8);
+                    string existing = File.Exists(to) ? File.ReadAllText(to, Encoding.UTF8) : "";
+                    WriteAtomic(to, moved + existing);   // anything at the old place is older
+                    File.Delete(from);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        /// <summary>Rewrites the log: hides secrets (Secrets.Hide), drops entries older than
+        /// <paramref name="keepHours"/>, and removes the prompt text when <paramref name="keepText"/> is false.
+        /// Writes only when something changed. Returns the time of the oldest entry left (when the next one
+        /// expires), DateTime.MaxValue if none is left, or DateTime.MinValue if a file couldn't be read.</summary>
+        public static DateTime Clean(string logPath, int keepHours, bool keepText)
+        {
+            DateTime cutoff = DateTime.Now.AddHours(-keepHours);
+            DateTime oldest = DateTime.MaxValue;
+            foreach (string path in new[] { logPath + ".old", logPath })
+            {
+                try
+                {
+                    if (!File.Exists(path)) continue;
+                    string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                    var kept = new List<string>(lines.Length);
+                    bool changed = false;
+                    foreach (string line in lines)
+                    {
+                        DateTime t;
+                        if (line.Length < 23 || !TryParseTime(line.Substring(0, 23), out t) || t < cutoff)
+                        {
+                            changed = true;
+                            continue;
+                        }
+                        if (t < oldest) oldest = t;
+                        string s = Secrets.Hide(line);
+                        if (!keepText) s = StripText(s);
+                        if (s != line) changed = true;
+                        kept.Add(s);
+                    }
+                    if (!changed) continue;
+                    if (kept.Count == 0) File.Delete(path);
+                    else WriteAtomic(path, string.Join(Environment.NewLine, kept) + Environment.NewLine);
+                }
+                catch (IOException) { oldest = DateTime.MinValue; }            // locked: try again soon
+                catch (UnauthorizedAccessException) { oldest = DateTime.MinValue; }
+            }
+            return oldest;
+        }
+
+        /// <summary>Deletes the whole history (the log and its .old file).</summary>
+        public static void Delete(string logPath)
+        {
+            foreach (string path in new[] { logPath + ".old", logPath, logPath + ".tmp" })
+                try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+
+        static bool TryParseTime(string s, out DateTime t)
+        {
+            return DateTime.TryParseExact(s, TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out t);
+        }
+
+        /// <summary>The line without its "  | text: ..." part (the window title stays).</summary>
+        static string StripText(string line)
+        {
+            int ti = line.IndexOf("  | text: ", StringComparison.Ordinal);
+            if (ti < 0) return line;
+            int wi = line.LastIndexOf("  | window: ", StringComparison.Ordinal);
+            return wi > ti ? line.Substring(0, ti) + line.Substring(wi) : line.Substring(0, ti);
+        }
+
+        static void WriteAtomic(string path, string text)
+        {
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text, new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(tmp, path, null);
+            else File.Move(tmp, path);
         }
     }
 }

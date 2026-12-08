@@ -7,14 +7,18 @@ using Microsoft.Win32;
 
 namespace AutoAccept
 {
-    /// <summary>Where AutoAccept keeps its files. Next to AutoAccept.exe there are only two:
-    ///   settings.json  - the settings (edited through the Settings window)
-    ///   history.log    - everything it accepted / held / skipped (shown in the History window)
-    /// The widget position lives in the registry, so it doesn't clutter the folder.</summary>
+    /// <summary>Where AutoAccept keeps its files:
+    ///   settings.json  - next to AutoAccept.exe (edited through the Settings window)
+    ///   history.log    - in %LOCALAPPDATA%\AutoAccept, which OneDrive and roaming profiles never sync, because it
+    ///                    holds the commands that were accepted (with secrets hidden, see Secrets.cs)
+    /// The widget position lives in the registry, so it doesn't clutter the folder.
+    /// With --config the history goes next to that settings file instead ("name-history.log").</summary>
     internal sealed class AppFiles
     {
         public string ConfigPath;
         public string LogPath;
+        /// <summary>Where 1.0 kept the history (next to the exe). Moved to LogPath on start; null with --config.</summary>
+        public string OldLogPath;
         public string ScanReportPath;
         public bool IsDefaultConfig;
         /// <summary>Empty for the normal copy. Developers can run a separate, clearly labelled copy by
@@ -28,11 +32,14 @@ namespace AutoAccept
         {
             string dir = AppDomain.CurrentDomain.BaseDirectory;
             var f = new AppFiles();
+            f.Label = (Environment.GetEnvironmentVariable("AUTOACCEPT_INSTANCE") ?? "").Trim();
             if (configArg == null)
             {
                 MigrateOldNames(dir);
                 f.ConfigPath = Path.Combine(dir, "settings.json");
-                f.LogPath = Path.Combine(dir, "history.log");
+                string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AutoAccept");
+                f.LogPath = Path.Combine(data, f.Label.Length > 0 ? "history-" + f.Label + ".log" : "history.log");
+                f.OldLogPath = Path.Combine(dir, f.Label.Length > 0 ? "history-" + f.Label + ".log" : "history.log");
                 f.IsDefaultConfig = true;
             }
             else
@@ -41,7 +48,6 @@ namespace AutoAccept
                 f.LogPath = Path.Combine(Path.GetDirectoryName(f.ConfigPath),
                                          Path.GetFileNameWithoutExtension(f.ConfigPath) + "-history.log");
             }
-            f.Label = (Environment.GetEnvironmentVariable("AUTOACCEPT_INSTANCE") ?? "").Trim();
             f.InstanceName = "Local\\AutoAccept" + (f.Label.Length > 0 ? "-" + f.Label : "");
             f.ScanReportPath = Path.Combine(Path.GetTempPath(), "AutoAccept scan report.txt");
             return f;

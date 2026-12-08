@@ -93,6 +93,7 @@ namespace AutoAccept
             };
             tray.BalloonTipClicked += delegate
             {
+                FocusGuard.Cancel();   // you asked for the IDE: don't tuck it away again
                 if (balloonHwnd != IntPtr.Zero && Native.IsWindow(balloonHwnd)) Native.BringToFront(balloonHwnd);
                 else FocusAttentionWindow();
             };
@@ -353,6 +354,7 @@ namespace AutoAccept
         public void FocusAttentionWindow()
         {
             if (panel != null && panel.Visible) panel.Hide();
+            FocusGuard.Cancel();
             Native.BringToFront(st.AttentionHwnd);
         }
 

@@ -26,12 +26,17 @@ namespace AutoAccept
         public bool CommandFilter;
         public List<string> CommandDenyPatterns;
         public bool BlockWhenNoText;
+        public bool AcceptOrgRequired;
         public string ClickMode;
         public string Hotkey;
         public bool NotifySound;
         public bool FlashTaskbar;
+        public bool LogCommandText;
+        public int KeepHistoryHours;
 
         public HashSet<string> ProcessSet;
+
+        public const int MaxKeepHistoryHours = 8760;   // a year
 
         /// <summary>VS Code builds where "chatOnly" limits clicks to the Copilot chat UI.</summary>
         static readonly HashSet<string> ChatOnlyProcesses =
@@ -83,10 +88,13 @@ namespace AutoAccept
             c.CommandFilter = true;
             c.CommandDenyPatterns = new List<string>(DefaultDenyPatterns);
             c.BlockWhenNoText = false;
+            c.AcceptOrgRequired = false;
             c.ClickMode = "auto";
             c.Hotkey = "Ctrl+Alt+P";
             c.NotifySound = true;
             c.FlashTaskbar = true;
+            c.LogCommandText = true;
+            c.KeepHistoryHours = 12;
             c.Finish();
             return c;
         }
@@ -161,10 +169,13 @@ namespace AutoAccept
             c.CommandFilter = GetBool(d, "commandFilter", c.CommandFilter);
             c.CommandDenyPatterns = GetList(d, "commandDenyPatterns", c.CommandDenyPatterns);
             c.BlockWhenNoText = GetBool(d, "blockWhenNoText", c.BlockWhenNoText);
+            c.AcceptOrgRequired = GetBool(d, "acceptOrgRequired", c.AcceptOrgRequired);
             c.ClickMode = GetString(d, "clickMode", c.ClickMode);
             c.Hotkey = GetString(d, "hotkey", c.Hotkey);
             c.NotifySound = GetBool(d, "notifySound", c.NotifySound);
             c.FlashTaskbar = GetBool(d, "flashTaskbar", c.FlashTaskbar);
+            c.LogCommandText = GetBool(d, "logCommandText", c.LogCommandText);
+            c.KeepHistoryHours = GetInt(d, "keepHistoryHours", c.KeepHistoryHours);
             c.Finish();
             return c;
         }
@@ -174,6 +185,7 @@ namespace AutoAccept
             DelayMs = Clamp(DelayMs, 0, 60000);
             PollMs = Clamp(PollMs, 100, 10000);
             CooldownMs = Clamp(CooldownMs, 0, 60000);
+            KeepHistoryHours = Clamp(KeepHistoryHours, 1, MaxKeepHistoryHours);
             ClickMode = (ClickMode ?? "auto").Trim().ToLowerInvariant();
             if (ClickMode != "auto" && ClickMode != "invoke" && ClickMode != "mouse") ClickMode = "auto";
             Hotkey = (Hotkey ?? "").Trim();
@@ -298,10 +310,26 @@ namespace AutoAccept
                 "blockWhenNoText", B(c.BlockWhenNoText)));
             props.Add(P(new[]
             {
+                "VS Code: also accept prompts where VS Code says \"your organization requires you to approve it\"",
+                "(set by managed / admin settings). Off: those are always left to you."
+            }, "acceptOrgRequired", B(c.AcceptOrgRequired)));
+            props.Add(P(new[]
+            {
                 "When something needs YOU (Copilot asks a question / offers choices, or a risky command is held):",
                 "a notification always appears; also play a sound and flash the IDE's taskbar button?"
             }, "notifySound", B(c.NotifySound)));
             props.Add(P(null, "flashTaskbar", B(c.FlashTaskbar)));
+            props.Add(P(new[]
+            {
+                "HISTORY (history.log in %LOCALAPPDATA%\\AutoAccept, which OneDrive doesn't sync). Passwords, tokens and",
+                "keys in a command are always replaced by [hidden] before it is saved. logCommandText = false saves only",
+                "what was pressed, where and when, without the command."
+            }, "logCommandText", B(c.LogCommandText)));
+            props.Add(P(new[]
+            {
+                "Delete history entries older than this many hours (12 = half a day, 168 = a week). Checked when",
+                "AutoAccept starts and about once a minute while it runs."
+            }, "keepHistoryHours", c.KeepHistoryHours.ToString()));
             props.Add(P(new[] { "auto = UI Automation Invoke (no mouse), falling back to a real mouse click; or \"invoke\" / \"mouse\"." },
                 "clickMode", Q(c.ClickMode)));
             props.Add(P(new[] { "Global hotkey that pauses / resumes. Leave empty to disable." },

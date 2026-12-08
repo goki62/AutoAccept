@@ -80,7 +80,7 @@ namespace AutoAccept
                 Application.SetCompatibleTextRenderingDefault(false);
                 Startup.Refresh(files);
 
-                var scanner = new Scanner(config, files.LogPath);
+                var scanner = new Scanner(config, files.LogPath, files.OldLogPath);
                 if (configError != null) scanner.ReportError("Settings error: " + configError + " (using defaults)");
 
                 var thread = new Thread(scanner.Run);

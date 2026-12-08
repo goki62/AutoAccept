@@ -58,9 +58,9 @@ namespace AutoAccept
             public DateTime Due;
         }
 
-        const int MaxAttempts = 2;   // 1 = Invoke, 2 = mouse click (auto mode, visible windows only)
+        const int MaxAttempts = 2;   // 1 = Invoke, 2 = mouse click (auto mode, only when the IDE is the front window)
         const int MaxHistory = 1000;
-        const long MaxLogBytes = 5L * 1024 * 1024;
+        const long MaxLogBytes = 1L * 1024 * 1024;
 
         readonly object gate = new object();
         readonly object logLock = new object();
@@ -70,7 +70,7 @@ namespace AutoAccept
 
         // shared with the UI thread (guarded by gate)
         Config cfg;
-        bool enabled, stopRequested, skipRequested;
+        bool enabled, stopRequested, skipRequested, cleanRequested;
         int windowsWatched;
         string watchedNames = "", needsRestore;
         string lastAction, lastError;
@@ -101,14 +101,26 @@ namespace AutoAccept
         readonly HashSet<string> decisionIds = new HashSet<string>();                     // candidate runtime ids that are decisions
         readonly HashSet<string> ignored = new HashSet<string>();                          // runtime ids given up on / stale
         readonly HashSet<IntPtr> staleWindows = new HashSet<IntPtr>();                     // minimized windows that stopped updating
+        readonly Dictionary<string, DateTime> riskWaitSince = new Dictionary<string, DateTime>(); // runtime id -> VS Code still assessing since
+        readonly Dictionary<IntPtr, int> scanFailures = new Dictionary<IntPtr, int>();     // window -> scans failed in a row
+        const int MaxRiskWaitMs = 20000;
         string lastLoggedError;
+        DateTime nextCleanAt;   // when the oldest history entry expires
 
-        public Scanner(Config config, string logPath)
+        /// <param name="oldLogPath">Where 1.0 kept the history; it is moved to <paramref name="logPath"/>.</param>
+        public Scanner(Config config, string logPath, string oldLogPath)
         {
             cfg = config;
             enabled = config.Enabled;
             this.logPath = logPath;
             ownPid = Process.GetCurrentProcess().Id;
+            DateTime oldest;
+            lock (logLock)
+            {
+                HistoryLog.Move(oldLogPath, logPath);
+                oldest = HistoryLog.Clean(logPath, config.KeepHistoryHours, config.LogCommandText);
+            }
+            ScheduleClean(oldest, config.KeepHistoryHours);
             history = HistoryLog.Load(logPath, MaxHistory);
             RecountToday();
             Log("START", null, "watching [" + string.Join(", ", config.Processes) + "], delay " + config.DelayMs + " ms");
@@ -134,6 +146,7 @@ namespace AutoAccept
         {
             lock (gate)
             {
+                if (c.LogCommandText != cfg.LogCommandText || c.KeepHistoryHours != cfg.KeepHistoryHours) cleanRequested = true;
                 cfg = c;
                 if (applyEnabled) { enabled = c.Enabled; if (!enabled) pendingCount = 0; }
             }
@@ -200,6 +213,49 @@ namespace AutoAccept
             lock (gate) return new List<HistoryEntry>(history);
         }
 
+        /// <summary>Deletes the whole history: the log file, its .old file and the entries in memory.</summary>
+        public void ClearHistory()
+        {
+            lock (logLock) HistoryLog.Delete(logPath);
+            lock (gate)
+            {
+                history.Clear();
+                historySeq++;
+                RecountToday();
+            }
+        }
+
+        bool LogText { get { lock (gate) return cfg.LogCommandText; } }
+
+        /// <summary>Rewrites the log with the current history settings (scanner thread: the only thread
+        /// that adds history entries, so reloading can't lose one).</summary>
+        void CleanLog(Config c)
+        {
+            DateTime oldest;
+            lock (logLock) oldest = HistoryLog.Clean(logPath, c.KeepHistoryHours, c.LogCommandText);
+            ScheduleClean(oldest, c.KeepHistoryHours);
+            List<HistoryEntry> h = HistoryLog.Load(logPath, MaxHistory);
+            lock (gate)
+            {
+                history.Clear();
+                history.AddRange(h);
+                historySeq++;
+                // today's numbers on the card don't drop when this morning's entries expire
+                if (DateTime.Today != countsDay) RecountToday();
+            }
+        }
+
+        /// <summary>The next cleanup runs when the oldest entry left expires, at most once a minute (anything
+        /// written later expires later). Sleep or a clock change just makes the next check run at once.</summary>
+        void ScheduleClean(DateTime oldest, int keepHours)
+        {
+            DateTime now = DateTime.Now, soonest = now.AddMinutes(1), due;
+            if (oldest == DateTime.MinValue) due = soonest;                                         // file was locked
+            else if ((DateTime.MaxValue - oldest).TotalHours <= keepHours) due = now.AddHours(keepHours); // none left
+            else due = oldest.AddHours(keepHours);
+            nextCleanAt = due < soonest ? soonest : due;
+        }
+
         void RecountToday()   // caller holds gate (or constructor)
         {
             countsDay = DateTime.Today;
@@ -219,8 +275,8 @@ namespace AutoAccept
             e.Kind = kind;
             e.Process = w.Process;
             e.Label = label ?? "";
-            e.Detail = detail ?? "";
-            e.Text = text ?? "";
+            e.Detail = Secrets.Hide(detail ?? "");
+            e.Text = LogText ? Secrets.Hide(text ?? "") : "";
             e.Window = w.Title;
             lock (gate)
             {
@@ -240,12 +296,23 @@ namespace AutoAccept
             while (true)
             {
                 Config c;
-                bool on;
+                bool on, clean;
                 lock (gate)
                 {
                     if (stopRequested) return;
                     c = cfg;
                     on = enabled;
+                    clean = cleanRequested;
+                    cleanRequested = false;
+                }
+                if (clean || DateTime.Now >= nextCleanAt)
+                {
+                    try { CleanLog(c); }
+                    catch (Exception ex)
+                    {
+                        nextCleanAt = DateTime.Now.AddMinutes(1);
+                        ReportError("history cleanup failed: " + ex.Message);
+                    }
                 }
                 int sleep = c.PollMs;
                 try { sleep = Tick(c, on); }
@@ -283,7 +350,16 @@ namespace AutoAccept
                 try { scan = Uia.ScanWindow(w.Hwnd); }
                 catch (ElementNotAvailableException) { continue; }
                 catch (ArgumentException) { continue; }          // window closed mid-scan
-                catch (Exception ex) { ReportError(w.Process + ": " + ex.Message); continue; }
+                catch (Exception ex)
+                {
+                    // One failed scan is usually the IDE re-drawing mid-query; only a repeat is worth a red dot.
+                    int n;
+                    scanFailures.TryGetValue(w.Hwnd, out n);
+                    scanFailures[w.Hwnd] = ++n;
+                    if (n >= 2) ReportError(w.Process + ": " + ex.Message);
+                    continue;
+                }
+                scanFailures.Remove(w.Hwnd);
                 List<ButtonInfo> buttons = scan.Buttons;
 
                 // Copilot is asking a question (its options are never clicked): tell the user.
@@ -294,13 +370,12 @@ namespace AutoAccept
                     NoteDecision(w, key, q.Text);
                 }
 
-                // Chromium only builds a window's accessibility tree once the window has been shown with
-                // accessibility on. A window minimized before that exposes nothing but its title-bar buttons.
-                if (w.Minimized && buttons.All(b => Uia.IsTitleBarButton(b.Norm)))
-                    restore = "Open " + w.Process + " once so I can see it";
-                if (!w.Minimized) staleWindows.Remove(w.Hwnd);
-                else if (staleWindows.Contains(w.Hwnd))
-                    restore = w.Process + " is minimized and stopped updating: restore it";
+                // Chromium stops updating a window's accessibility tree once it is minimized (and a window
+                // minimized before it was ever shown exposes only its title-bar buttons), so new prompts there
+                // can't be seen. Say so right away; behind other windows works fine.
+                if (w.Minimized)
+                    restore = w.Process + " is minimized: new prompts there can't be seen. Keep it behind other windows instead";
+                else staleWindows.Remove(w.Hwnd);
 
                 foreach (ButtonInfo b in buttons)
                 {
@@ -339,7 +414,9 @@ namespace AutoAccept
             foreach (string k in attempts.Keys.Where(k => !presentIds.Contains(k)).ToList()) attempts.Remove(k);
             foreach (string k in blocked.Keys.Where(k => !presentIds.Contains(k)).ToList()) blocked.Remove(k);
             ignored.RemoveWhere(k => !presentIds.Contains(k));
+            foreach (string k in riskWaitSince.Keys.Where(k => !presentIds.Contains(k)).ToList()) riskWaitSince.Remove(k);
             staleWindows.RemoveWhere(h => !windows.Any(w => w.Hwnd == h));
+            foreach (IntPtr h in scanFailures.Keys.Where(h => !windows.Any(w => w.Hwnd == h)).ToList()) scanFailures.Remove(h);
             foreach (string k in cooldown.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList()) cooldown.Remove(k);
 
             // The user skipped: every prompt counting down right now is left alone until it goes away.
@@ -379,6 +456,7 @@ namespace AutoAccept
                 string reason = CommandGuard.Inspect(same, c, out isDecision);
                 if (isDecision) { pendings.Remove(key); DecideByUser(same, presentDecisions); continue; }
                 if (reason != null) { pendings.Remove(key); Block(same, reason); continue; }
+                if (WaitForRisk(same, c, now)) { pendings.Remove(key); continue; }   // restarts once VS Code has assessed it
                 if (same.Text != p.C.Text)
                 {
                     Log("GONE", p.C, "prompt changed before the countdown finished" + TextNote(p.C));
@@ -415,6 +493,7 @@ namespace AutoAccept
                 string reason = CommandGuard.Inspect(next, c, out isDecision);
                 if (isDecision) { DecideByUser(next, presentDecisions); continue; }
                 if (reason != null) { Block(next, reason); continue; }
+                if (WaitForRisk(next, c, now)) continue;   // looked at again next scan
                 var np = new Pending();
                 np.C = next;
                 np.Rid = rid;
@@ -431,8 +510,13 @@ namespace AutoAccept
             {
                 lock (gate) if (!enabled) break;   // paused meanwhile
                 pendings.Remove(kv.Key);
-                Fire(kv.Value.C, c);
-                fired = true;
+                int result = Fire(kv.Value.C, c);
+                if (result == FirePressed) fired = true;
+                else if (result == FireDeferred)
+                {
+                    kv.Value.Due = now.AddMilliseconds(Math.Min(c.PollMs, 300));   // VS Code is assessing it again
+                    pendings[kv.Key] = kv.Value;
+                }
             }
 
             // What the card shows.
@@ -453,6 +537,8 @@ namespace AutoAccept
                 }
                 windowsWatched = windows.Count;
                 watchedNames = string.Join(", ", windows.Select(w => w.Process).Distinct(StringComparer.OrdinalIgnoreCase));
+                // Behind other windows is fine (and normal): say so, so it doesn't look like it lost the IDE.
+                if (windows.Count > 0 && !windows.Any(w => Native.IsForeground(w.Hwnd))) watchedNames += " · in the background";
                 needsRestore = restore;
                 heldCount = heldNow.Count;
                 blockedReason = heldNow.Count == 0 ? null : blocked[heldNow[0].Button.RuntimeId];
@@ -509,7 +595,7 @@ namespace AutoAccept
             a.Text = text;
             decisions[key] = a;
             Announce(true, text, w);
-            LogLine("DECISION", w.Process, "question", "needs your decision  | text: " + text, w.Title);
+            LogLine("DECISION", w.Process, "question", "needs your decision" + TextPart(text), w.Title);
             AddHistory(HistoryKind.Decision, w, "", "needs your decision", text);
         }
 
@@ -532,37 +618,46 @@ namespace AutoAccept
             {
                 alertSeq++;
                 alertIsDecision = isDecision;
-                alertText = text;
+                alertText = Secrets.Hide(text);   // notifications end up in Windows' notification history
                 alertProcess = w.Process;
                 alertHwnd = w.Hwnd;
             }
         }
 
-        static string TextNote(Candidate cand)
+        string TextNote(Candidate cand) { return TextPart(cand.Text); }
+
+        /// <summary>"  | text: ..." for the log, with secrets hidden; empty when logCommandText is off.</summary>
+        string TextPart(string text)
         {
-            if (string.IsNullOrEmpty(cand.Text)) return "";
-            string t = cand.Text.Length > 2000 ? cand.Text.Substring(0, 1999) + "…" : cand.Text;
+            if (string.IsNullOrEmpty(text) || !LogText) return "";
+            string t = Secrets.Hide(text);   // before shortening, so a secret isn't cut in half and missed
+            if (t.Length > 2000) t = t.Substring(0, 1999) + "…";
             return "  | text: " + t;
         }
 
-        void Fire(Candidate cand, Config c)
+        const int FireLeft = 0, FirePressed = 1, FireDeferred = 2;
+
+        /// <summary>Presses the prompt. FireLeft: left to the user; FireDeferred: VS Code is assessing its
+        /// risk again, try again shortly; FirePressed: pressed (or given up on).</summary>
+        int Fire(Candidate cand, Config c)
         {
             // Re-read the prompt right before clicking: the command or risk summary may have changed.
             bool isDecision;
             string reason = CommandGuard.Inspect(cand, c, out isDecision);
-            if (isDecision) { DecideByUser(cand, new HashSet<string>()); return; }
+            if (isDecision) { DecideByUser(cand, new HashSet<string>()); return FireLeft; }
             if (reason != null)
             {
                 Block(cand, reason);
-                return;
+                return FireLeft;
             }
+            if (WaitForRisk(cand, c, DateTime.UtcNow)) return FireDeferred;
 
             int n;
             attempts.TryGetValue(cand.Button.RuntimeId, out n);
             n++;
             attempts[cand.Button.RuntimeId] = n;
 
-            if (n > 1 && cand.Window.Minimized) { MarkStale(cand); return; }
+            if (n > 1 && cand.Window.Minimized) { MarkStale(cand); return FirePressed; }
 
             if (n > MaxAttempts)
             {
@@ -570,14 +665,20 @@ namespace AutoAccept
                 Log("GIVEUP", cand, "button still there after " + MaxAttempts + " clicks, leaving it alone" + TextNote(cand));
                 AddHistory(HistoryKind.GaveUp, cand, "button still there after " + MaxAttempts + " clicks");
                 ReportError("Button didn't respond: " + cand.Describe());
-                return;
+                return FirePressed;
             }
 
-            bool forceMouse = c.ClickMode == "auto" && n == MaxAttempts;   // last try: real mouse click
+            // Last try: a real mouse click, but only when the IDE is the front window. Otherwise it would hit
+            // whatever covers the button (it refuses) or would need the IDE brought forward: Invoke again.
+            bool forceMouse = c.ClickMode == "auto" && n == MaxAttempts && Native.IsForeground(cand.Window.Hwnd)
+                              && !Native.IsIconic(cand.Window.Hwnd);
             string how, err;
             bool ok;
+            FocusGuard.Snapshot before = FocusGuard.Take(cand.Window.Hwnd);
             try { ok = Clicker.Click(cand, c.ClickMode, forceMouse, out how, out err); }
             catch (Exception ex) { ok = false; how = ""; err = ex.Message; }
+            TargetWindow tw = cand.Window;
+            FocusGuard.Watch(before, msg => LogLine("FOCUS", tw.Process, cand.Button.Norm, msg, tw.Title));
 
             // Give the app a moment to close the prompt before this prompt (or another button on the
             // same card) is considered again. Other chats and windows are not affected.
@@ -598,6 +699,22 @@ namespace AutoAccept
                 AddHistory(HistoryKind.Failed, cand, err);
                 ReportError("Couldn't click " + cand.Describe() + ": " + err);
             }
+            return FirePressed;
+        }
+
+        /// <summary>True while VS Code is still assessing the prompt's risk and the command filter is on:
+        /// the filter should read VS Code's verdict too. Gives up waiting after MaxRiskWaitMs.</summary>
+        bool WaitForRisk(Candidate cand, Config c, DateTime now)
+        {
+            if (!cand.RiskPending || !c.CommandFilter) return false;
+            DateTime since;
+            if (!riskWaitSince.TryGetValue(cand.Button.RuntimeId, out since))
+            {
+                riskWaitSince[cand.Button.RuntimeId] = now;
+                Log("WAIT", cand, "VS Code is still assessing the risk; the countdown starts once it's done");
+                return true;
+            }
+            return (now - since).TotalMilliseconds < MaxRiskWaitMs;
         }
 
         // ---------------------------------------------------------------- log
@@ -617,8 +734,8 @@ namespace AutoAccept
                 sb.Append(DateTime.Now.ToString(HistoryLog.TimeFormat, CultureInfo.InvariantCulture))
                   .Append("  ").Append(kind.PadRight(7));
                 if (process != null) sb.Append("  [").Append(process).Append("] \"").Append((label ?? "").Replace("\"", "'")).Append('"');
-                if (!string.IsNullOrEmpty(detail)) sb.Append("  ").Append(detail.Replace("\r", " ").Replace("\n", " "));
-                if (windowTitle != null) sb.Append("  | window: ").Append(windowTitle);
+                if (!string.IsNullOrEmpty(detail)) sb.Append("  ").Append(Secrets.Hide(detail.Replace("\r", " ").Replace("\n", " ")));
+                if (windowTitle != null) sb.Append("  | window: ").Append(Secrets.Hide(windowTitle));
                 sb.Append(Environment.NewLine);
 
                 lock (logLock)

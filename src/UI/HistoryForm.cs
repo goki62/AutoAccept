@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace AutoAccept
 {
     /// <summary>Everything AutoAccept accepted, held, skipped or failed, newest first, with the full prompt text.
-    /// Built from autoaccept.log, so it includes earlier sessions.</summary>
+    /// Built from history.log, so it includes earlier sessions (secrets in commands are already hidden there).</summary>
     internal sealed class HistoryForm : Form
     {
         readonly Scanner scanner;
@@ -85,9 +85,19 @@ namespace AutoAccept
             var bottom = new Panel { Width = ClientSize.Width, Height = S(56), BackColor = Theme.Bg };
             Button openLog = Theme.MakeButton("Open log file", false, k);
             Button copy = Theme.MakeButton("Copy details", false, k);
+            Button clear = Theme.MakeButton("Clear history…", false, k);
             Button close = Theme.MakeButton("Close", true, k);
             openLog.Location = new Point(S(14), S(12));
             copy.Location = new Point(openLog.Right + S(8), S(12));
+            clear.Location = new Point(copy.Right + S(8), S(12));
+            clear.Click += delegate
+            {
+                if (MessageBox.Show(this, "Delete the whole history, including the log file?\n\nThis can't be undone.",
+                        "AutoAccept – clear history", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                scanner.ClearHistory();
+                Reload(true);
+            };
             close.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             close.Location = new Point(ClientSize.Width - close.Width - S(14), S(12));
             openLog.Click += delegate
@@ -99,6 +109,7 @@ namespace AutoAccept
             close.Click += delegate { Close(); };
             bottom.Controls.Add(openLog);
             bottom.Controls.Add(copy);
+            bottom.Controls.Add(clear);
             bottom.Controls.Add(close);
             bottom.Dock = DockStyle.Bottom;     // dock after children are placed, so right-anchors measure the real width
             Controls.Add(bottom);
@@ -210,7 +221,7 @@ namespace AutoAccept
             if (list.SelectedItems.Count == 0)
             {
                 details.Text = all.Count == 0
-                    ? "Nothing recorded yet.\r\n\r\nEvery permission AutoAccept accepts (and every risky one it leaves for you) is listed here,\r\nwith the full command, and kept in the log file across restarts."
+                    ? "Nothing recorded yet.\r\n\r\nEvery permission AutoAccept accepts (and every risky one it leaves for you) is listed here,\r\nwith its command (passwords, tokens and keys hidden), and kept in the log file across restarts."
                     : "Select a row to see the full command and details.";
             }
         }
@@ -225,7 +236,7 @@ namespace AutoAccept
               .Append(e.Process).Append("  ·  button “").Append(e.Label).Append("”\r\n");
             if (e.Detail.Length > 0) sb.Append("Detail:  ").Append(e.Detail).Append("\r\n");
             if (e.Window.Length > 0) sb.Append("Window:  ").Append(e.Window).Append("\r\n");
-            sb.Append("\r\n").Append(e.Text.Length > 0 ? e.Text : "(no prompt text was read)");
+            sb.Append("\r\n").Append(e.Text.Length > 0 ? e.Text : "(no prompt text saved)");
             details.Text = sb.ToString();
         }
 

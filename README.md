@@ -9,7 +9,8 @@ Copilot **asks you a question or offers choices**, it never answers. It notifies
 
 1. Open the repo's **[Releases page](https://github.com/goki62/AutoAccept/releases/latest)** (sign in to GitHub
    first while the repo is private) and download **`AutoAccept.exe`**.
-2. Put it in a folder of its own, e.g. `Documents\AutoAccept\`. It creates `settings.json` and `history.log` next to itself.
+2. Put it in a folder of its own, e.g. `C:\Tools\AutoAccept\`. It creates `settings.json` next to itself. The
+   history goes to `%LOCALAPPDATA%\AutoAccept\history.log`, a folder OneDrive doesn't sync (see *History*).
 3. Double-click it. The first time, Windows may show **"Windows protected your PC"** because the exe isn't
    code-signed: click **More info → Run anyway**.
 4. The card appears in the bottom-right corner. To have it start with Windows: click the card →
@@ -29,10 +30,10 @@ To build it yourself instead: `git clone`, then `powershell -ExecutionPolicy Byp
 | | |
 |---|---|
 | **What it is** | A Windows desktop app in **C# / WinForms** on .NET Framework 4.8 (built into Windows 10/11). Not WPF, not Blazor, no web runtime |
-| **Size** | One `AutoAccept.exe` of ~125 KB. Nothing to install |
+| **Size** | One `AutoAccept.exe` of ~140 KB. Nothing to install |
 | **Footprint** | ~40 MB RAM, ~1–2 % of one CPU core while watching (measured) |
 | **Touches** | Only buttons inside the apps you list, and in VS Code only inside the Copilot chat |
-| **Records** | Every accepted / held / skipped prompt with the full command, in a History window and `autoaccept.log` |
+| **Records** | Every accepted / held / skipped prompt with its command (passwords, tokens and keys replaced by `[hidden]`), in a History window and `history.log` |
 
 ---
 
@@ -42,18 +43,19 @@ To build it yourself instead: `git clone`, then `powershell -ExecutionPolicy Byp
 AutoAccept\
 ├─ dist\                  ← the app, built by build.ps1 (not in git; download the exe from Releases)
 │   ├─ AutoAccept.exe     ← the program (the only thing you run)
-│   ├─ settings.json      ← your settings (created on first run; edit them in the Settings window)
-│   └─ history.log        ← everything it accepted / held (shown in the History window)
+│   └─ settings.json      ← your settings (created on first run; edit them in the Settings window)
 ├─ src\                   ← source code (see "Build from source")
-├─ test\                  ← fake Copilot pages + self-test script
+├─ test\                  ← fake Copilot pages + self-test scripts
 ├─ build\                 ← icon for the exe
 ├─ build.ps1              ← rebuilds dist\AutoAccept.exe
 └─ README.md
 ```
 
-The widget position is stored in the registry (`HKCU\Software\AutoAccept`), not in a file. Older
-versions used `autoaccept.json` / `autoaccept.log` / `autoaccept.pos`; these are renamed automatically
-on first start. **Only one copy ever runs:** starting `AutoAccept.exe` again opens the running copy's panel.
+The history is in `%LOCALAPPDATA%\AutoAccept\history.log` (see *History*), and the widget position in
+the registry (`HKCU\Software\AutoAccept`). Older versions kept `history.log` (or `autoaccept.log`) next to
+the exe; on first start it's moved to `%LOCALAPPDATA%\AutoAccept` with its secrets hidden, and old file
+names (`autoaccept.json`, `autoaccept.pos`) are renamed. **Only one copy ever runs:** starting
+`AutoAccept.exe` again opens the running copy's panel.
 
 ## Using it
 
@@ -83,7 +85,18 @@ Sometimes Copilot asks a question instead of asking for permission ("Which datab
 options), or a prompt offers several choices. AutoAccept **never answers those**:
 - Copilot's question cards (VS Code's `chat-question-carousel`) are detected on every scan, and nothing inside them is clicked.
 - Any prompt with choices (radio buttons, checkboxes, a drop-down, or extra option buttons) counts as a
-  decision, even if it also has an **Allow** button.
+  decision, even if it also has an **Allow** button. On VS Code's confirmation card only the row with
+  **Allow** / **Skip** counts: the file chip, the diff and "files changed" buttons and the title-bar
+  toolbar are not answers. `Write file?` / `Edit file?` cards are normal prompts.
+
+**VS Code's Assisted permissions.** With that permission level, VS Code's reviewer approves what it thinks is
+safe and shows you the rest with its reason (⊗ *The … bypasses a code-analysis verification control.*).
+AutoAccept treats those like any other prompt: with the command filter on, it waits until the reviewer has
+finished ("Assessing risk…") and checks its reason too; with the filter off, they're accepted. A card
+saying *your organization requires you to approve it* (VS Code shows that when managed / admin settings
+require a person to approve) is left to you unless you turn on **VS Code: also accept prompts "your
+organization requires you to approve"** in Settings. To have VS Code accept
+everything itself, with nothing to press, pick **Bypass Approvals** in the chat's permissions picker.
 
 Instead you get:
 - a Windows notification with the question;
@@ -101,8 +114,29 @@ Panel → **History** (or `AutoAccept.exe --history`). It lists every prompt Aut
 - select a row to see the full command, the reason and the window title;
 - you can filter (All / Accepted / Held / Skipped & failed) and search.
 
-The History window is rebuilt from `history.log`, so it survives restarts. The log keeps about 5 MB,
-plus one older file (`history.log.old`).
+The History window is rebuilt from `history.log`, so it survives restarts.
+
+**What's kept, and where:**
+- **Secrets are hidden before anything is saved.** Passwords, tokens and keys in a command become
+  `[hidden]`, e.g. `$env:API_KEY="sk-…"` → `$env:API_KEY=[hidden]`. This covers `NAME=value` for
+  names like `*_TOKEN`, `*PASSWORD*`, `*SECRET*`, `*API_KEY*`; `--password x` / `-Token x`;
+  `Authorization:` headers; `user:password@` in URLs; `?access_token=`; `curl -u`;
+  `ConvertTo-SecureString "…"`; connection strings; private-key blocks; and tokens with a known
+  prefix (GitHub, OpenAI/Anthropic, Slack, AWS, Google, GitLab, npm, Stripe, Hugging Face, JWTs).
+  The same applies to the History window, notifications and the scan report. The command filter
+  still checks the full command.
+- **It can't catch everything:** a secret passed with no telling name (`mytool login abc123`) is
+  saved as typed. If your commands carry secrets like that, turn off *Save the command text*.
+- **Not synced:** the log is in `%LOCALAPPDATA%\AutoAccept`, which OneDrive and roaming profiles
+  don't sync, wherever you put the exe. (With `--config`, it sits next to that settings file.)
+- **Kept 12 hours** by default (*Keep history for*, in hours; 168 = a week), and at most about 1 MB
+  plus one older file (`history.log.old`). Older entries are deleted when AutoAccept starts and
+  about once a minute while it runs. The file is on disk, so it survives a restart or shutdown;
+  while AutoAccept is closed nothing deletes it, so anything over 12 hours old waits until it starts
+  again (*Start AutoAccept when Windows starts* makes that right after you sign in).
+- **Settings → History → Save the command text in the history:** turn it off to keep only what was
+  pressed, where and when. Existing entries lose their command text too.
+- **History window → Clear history…** deletes everything.
 
 ### Settings
 Panel → **Settings** (or `AutoAccept.exe --settings`). No JSON editing needed:
@@ -118,6 +152,9 @@ Panel → **Settings** (or `AutoAccept.exe --settings`). No JSON editing needed:
 | Only press when a Skip / Cancel button sits next to it | on |
 | Hold risky commands for me (+ the list of patterns) | on, 18 patterns |
 | Also hold prompts whose text can't be read | off |
+| VS Code: also accept prompts "your organization requires you to approve" | off |
+| Save the command text in the history (secrets always hidden) | on |
+| Keep history for | 12 hours |
 | Apps to watch | Code, Code - Insiders, Cursor, Windsurf, VSCodium |
 | Buttons to press | Allow, Allow Once, Allow in this Session, Continue, Approve, Accept |
 
@@ -140,6 +177,7 @@ No. A button is pressed only when **all** of these hold:
 5. Its label contains no word like delete, remove or overwrite.
 6. The prompt's **command** matches none of the risky-command patterns. If it matches, the prompt is held for you.
 7. It isn't a **question or a choice** (see *When Copilot needs your decision*). Those are always left to you.
+8. VS Code doesn't say *your organization requires you to approve it*, unless you've allowed those in Settings.
 
 Before the click it waits 1 second and checks everything again. Tested on a page full of decoys
 (a lone `Continue`, a disabled `Allow`, `Delete files` next to `Cancel`): no decoy was ever pressed.
@@ -163,15 +201,19 @@ session: "list the pictures on the Desktop" passes, and the follow-up `…Invoke
 
 - **Not focused / behind other windows / on another monitor: works.** It presses buttons through
   Windows UI Automation (Invoke), the interface screen readers use. That needs no mouse and no focus.
-- **Minimized: partly.** Chromium, which VS Code is built on, often **stops updating** what it shows to
-  accessibility tools once a window goes from visible to minimized. In testing, a window minimized
-  *after* use stopped showing new prompts until it was restored, while a window that was minimized from
-  the start kept working. AutoAccept detects both cases and the card says so, so it never fails silently:
-  - **"Open Code once so I can see it"**: the window was minimized before AutoAccept could read it.
-  - **"Code is minimized and stopped updating: restore it"**: a button it already pressed is still listed.
-
-  It then **doesn't** press anything again. For reliable hands-off sessions, leave VS Code open behind
-  your other windows (or on another monitor) instead of minimizing it.
+  The card says **Watching Code · in the background**.
+- **It stays where it was.** Chromium treats an Invoke as something you did, and its window takes the
+  focus and comes to the front (restoring itself if it was minimized). AutoAccept notes which window you
+  were in before each press. If the IDE comes forward within the next 2.5 s, it is put back, minimized
+  again or under your window, and the focus goes back to your window, usually within ~20 ms. History
+  logs a `FOCUS` line each time. It's left in front when you open it yourself: by clicking the card, a
+  notification, the IDE window or its taskbar button. Clicks elsewhere, say in a game or the browser, don't count.
+- **Minimized: new prompts can't be seen.** Chromium, which VS Code is built on, **stops updating** what it
+  shows to accessibility tools once a window is minimized, so a prompt that appears there stays invisible
+  to AutoAccept until you restore the window. As soon as a watched window is minimized the card says
+  **"Code is minimized: new prompts there can't be seen. Keep it behind other windows instead"**.
+  A button it already pressed that still shows in a minimized window is never pressed again. For
+  hands-off sessions, leave VS Code open behind your other windows (or on another monitor).
 
 ## Several VS Code windows and Copilot chats
 
@@ -204,8 +246,11 @@ every 0.6 s:  find the windows of the watched apps (EnumWindows)
 
 - **Why UI Automation, not screenshots/OCR:** it reads the exact button text, doesn't need the window
   in front, doesn't move your mouse, and doesn't care about theme, language or DPI.
-- **Clicking:** `Invoke` first. Only if a button doesn't support it is a real mouse click used, and then
-  only when the IDE window is really under the cursor. A button is never pressed twice.
+- **Clicking:** `Invoke` first. A real mouse click is the last try, and only when the IDE is the front
+  window and really under the cursor. Otherwise it uses `Invoke` again rather than moving your mouse.
+  A button is never pressed twice.
+- **Scan errors:** a single failed scan is usually the IDE re-drawing mid-query, so the red dot only
+  appears when the same window fails twice in a row.
 - The card is a `WS_EX_NOACTIVATE` tool window, so clicking it never takes focus from your editor.
   It's per-monitor DPI aware.
 
@@ -270,6 +315,37 @@ powershell -ExecutionPolicy Bypass -File test\run-multi-chat-test.ps1
 
 Expected: both windows report `ok=13 bad=0 of 13`, then `PASSED`.
 
+**VS Code's confirmation card and the focus guard:** `test\run-vscode-card-test.ps1` opens
+`test\vscode-card-test.html` (a copy of VS Code 1.147's card with the same classes and roles) in an Edge
+window outside your screens.
+- **Part 1, eight cards:**
+  - pressed: a warm-up, the flagged `Write file?` card from Assisted permissions, a card whose risk check
+    shows "Assessing risk…" for 3 s and then a harmless reason (pressed only after the reason appears),
+    and a plain card;
+  - left for you: one whose reason the filter matches, one *your organization requires you to approve
+    it*, one with radio-button choices, and a Copilot question.
+- **Part 2:** the window is pressed while behind your window and while minimized, then moved forward right
+  after the click; AutoAccept must put it back.
+
+Each press takes the focus for a moment before it's put back, so don't run it mid-game.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File test\run-vscode-card-test.ps1
+```
+
+Expected: `ok=8 bad=0 of 8`, both put-backs `True`, then `PASSED`. `-Only cards` or `-Only focus` runs one
+part. `-AcceptOrgRequired` runs the cards with that setting on (via a temporary copy of the test config),
+so the *organization requires* card must be pressed. When a prompt is misread, the scan
+report (`--scan`) lists what it counted as choices under each button.
+
+**Hiding secrets:** `test\run-redact-test.ps1` runs the secret filter (`src\Engine\Secrets.cs`) on 31
+commands: 19 with a secret that must become `[hidden]`, 12 ordinary ones that must stay unchanged. No
+build or running app needed.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File test\run-redact-test.ps1
+```
+
 ## Build from source
 
 ```powershell
@@ -282,7 +358,7 @@ install, so no SDK is needed. Output: `dist\AutoAccept.exe`.
 ```
 src\
 ├─ Program.cs            entry point: command line, single instance, starts the scanner + card
-├─ AppFiles.cs           file names (settings.json, history.log), single instance, Start-with-Windows,
+├─ AppFiles.cs           where files live (settings.json, history.log), single instance, Start-with-Windows,
 │                        widget position
 ├─ Native.cs             Windows API declarations
 ├─ Engine\               finding and pressing buttons. No UI.
@@ -291,9 +367,11 @@ src\
 │   ├─ Rules.cs          label matching, deny words, "decline button nearby"
 │   ├─ CommandFilter.cs  reads the prompt / command text and checks the risky-command patterns
 │   ├─ Clicker.cs        Invoke, or a guarded mouse click
+│   ├─ FocusGuard.cs     puts the IDE back (minimized / behind your window) if a press pulled it forward
 │   ├─ Model.cs          TargetWindow, ButtonInfo, Candidate
 │   ├─ Config.cs         settings.json: defaults, load, validate, write (with comments)
-│   ├─ History.cs        history entries + rebuilding them from history.log
+│   ├─ History.cs        history entries; reading, moving, cleaning and clearing history.log
+│   ├─ Secrets.cs        hides passwords, tokens and keys before text is saved or shown
 │   └─ Report.cs         the scan report
 └─ UI\                   everything you see
     ├─ Widget.cs         the corner card, tray icon, menu, hotkey, settings hot-reload

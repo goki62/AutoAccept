@@ -62,6 +62,8 @@ namespace AutoAccept
         public int Priority;        // index in acceptLabels (lower = preferred)
         public string Text = "";    // prompt text read by PromptText (filled when inspected)
         public int ChoiceCount;     // radio buttons / checkboxes / extra option buttons in the prompt
+        public List<string> ChoiceNames = new List<string>();   // what was counted as a choice (scan report)
+        public bool RiskPending;    // VS Code is still assessing the risk ("Assessing risk…")
         public ChatInfo Chat;       // the Copilot chat it sits in (null / empty Id = unknown)
 
         /// <summary>Identifies "this kind of button in this chat", stable when the app re-draws the button.

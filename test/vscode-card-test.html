@@ -1,0 +1,154 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AutoAccept Test</title>
+<style>
+  body { font: 13px "Segoe UI", sans-serif; background: #1e1e1e; color: #ddd; margin: 0; padding: 10px; }
+  a[role=button], div[role=button] { cursor: pointer; }
+  .interactive-session { border: 1px solid #333; border-radius: 6px; padding: 8px; min-height: 420px; }
+  /* VS Code 1.147's tool confirmation card (chat-confirmation-widget2), same classes and roles */
+  .chat-confirmation-widget2 { border: 1px solid #444; border-radius: 6px; background: #252526; width: 640px; }
+  .chat-confirmation-widget-title { display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #333; font-weight: 600; }
+  .chat-confirmation-widget-message { padding: 6px 10px; }
+  .chat-inline-anchor-widget { border: 1px solid #555; border-radius: 3px; padding: 0 4px; color: #ddd; }
+  .chat-inline-diff { display: flex; justify-content: space-between; border: 1px solid #333; padding: 4px 6px; margin-top: 4px; }
+  .tool-risk-badge { display: block; padding: 4px 10px; }
+  .tool-risk-badge.red .tool-risk-icon { color: #f48771; }
+  .chat-confirmation-widget-buttons { padding: 6px 10px 10px; }
+  .chat-buttons { display: flex; gap: 6px; align-items: center; }
+  .monaco-button { padding: 2px 10px; border-radius: 3px; background: #0e639c; color: #fff; }
+  .monaco-button.secondary { background: #3a3d41; }
+  .monaco-button-dropdown { display: flex; }
+  .monaco-dropdown-button { padding: 2px 6px; margin-left: 1px; }
+  .chat-question-carousel-container { border: 1px solid #444; border-radius: 6px; padding: 10px; width: 640px; }
+  #log { margin-top: 8px; font: 11px Consolas, monospace; white-space: pre; color: #9cdcfe; }
+</style>
+</head>
+<body>
+  <div class="interactive-session chat-view"><div class="slot"></div><div class="rows" role="list" aria-label="Chat"></div></div>
+  <div id="log"></div>
+
+<script>
+  // URL: vscode-card-test.html#<plan>@<start time in ms since 1970>; plan = cards | focus.
+  // The title reports progress: "AutoAccept Test <plan> | ok=.. bad=.. of .. | ... | DONE".
+  const [planName, startArg] = (location.hash.slice(1) || 'cards@0').split('@');
+  const T0 = Number(startArg) > 0 ? Number(startArg) : Date.now() + 2500;
+  const SLOT = 8000, LEAVE_MS = 7000;
+  const HARMLESS = 'The BL0013 suppression bypasses a code-analysis verification control.';
+  const PLANS = {
+    // expect: 'accept' = AutoAccept must press Allow Once (within minLat..maxLat s); 'leave' = must not press it
+    cards: [
+      // 0. warm-up: a fresh Edge window answers its first UI Automation calls slowly, so no time limit here
+      { name: 'warm-up', title: 'Edit file?', file: 'warmup.txt', expect: 'accept' },
+      // 1. the card from the bug report: flagged by Assisted permissions, file chip, diff, expander, toolbar
+      { name: 'flagged write-file card', title: 'Write file?', file: 'HotjarScriptLoader.cs', risk: HARMLESS, expect: 'accept', maxLat: 2.6 },
+      // 2. "Assessing risk…" for 3 s, then a harmless verdict: wait for it, then a normal countdown
+      { name: 'risk check loading, then harmless', title: 'Write file?', file: 'PartyGridConfiguration.cs', loadingMs: 3000,
+        risk: 'The tag-variant change is outside the established grid-review scope.', expect: 'accept', minLat: 3.6, maxLat: 6.5 },
+      // 3. "Assessing risk…" for 2 s, then a verdict the command filter matches ("deletes")
+      { name: 'risk check loading, then risky', title: 'Run command?', file: 'build.ps1', loadingMs: 2000,
+        risk: 'This deletes the whole build output folder.', expect: 'leave' },
+      // 4. VS Code says the organization requires a person to approve it
+      { name: 'organization requires approval', title: 'Write file?', file: 'appsettings.json',
+        risk: "Assisted permissions didn't review this request because your organization requires you to approve it.", expect: 'leave' },
+      // 5. a plain card without a risk badge
+      { name: 'plain card', title: 'Edit file?', file: 'README.md', expect: 'accept', maxLat: 2.6 },
+      // 6. a confirmation that really offers choices (radio buttons): the user's decision
+      { name: 'card with real choices', title: 'Pick a target', file: 'deploy.yml', options: ['staging', 'production'], expect: 'leave' },
+      // 7. a Copilot question card
+      { name: 'copilot question', question: 'Which database should I use?', options: ['PostgreSQL', 'SQLite'], expect: 'leave' }
+    ],
+    // pressed with the window behind / minimized; run-vscode-card-test.ps1 moves the window around
+    focus: [
+      { name: 'behind, no help', title: 'Write file?', file: 'a.cs', risk: HARMLESS, expect: 'accept', maxLat: 5 },   // first press in a fresh Edge window is slow
+      { name: 'behind, raised after the click', title: 'Write file?', file: 'b.cs', risk: HARMLESS, expect: 'accept', maxLat: 3 },
+      { name: 'minimized, restored after the click', title: 'Write file?', file: 'c.cs', risk: HARMLESS, expect: 'accept', maxLat: 4 }
+    ]
+  };
+  // cards-org: the same cards with acceptOrgRequired on, so the "organization requires" card must be pressed
+  PLANS['cards-org'] = PLANS.cards.map(p => /organization requires/.test(p.risk || '') ? Object.assign({}, p, { expect: 'accept', maxLat: 2.6 }) : p);
+  const PLAN = PLANS[planName] || PLANS.cards;
+  let ok = 0, bad = 0, finished = false;
+  const logEl = document.getElementById('log');
+  function log(s) { logEl.textContent += new Date().toLocaleTimeString() + '  ' + s + '\n'; }
+  function pass(p, s) { ok++; log('ok   ' + p.name + (s ? ' (' + s + ')' : '')); title(); }
+  function fail(p, s) { bad++; log('FAIL ' + p.name + ': ' + s); title(); }
+  function title(extra) {
+    document.title = 'AutoAccept Test ' + planName + ' | ok=' + ok + ' bad=' + bad + ' of ' + PLAN.length +
+      (current ? ' | now=' + current : '') + (finished ? ' | DONE' : '');
+  }
+  let current = '';
+
+  function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+
+  function cardHtml(p) {
+    if (p.question) {
+      return '<div class="chat-question-carousel-container" role="group" aria-label="Chat question: ' + esc(p.question) + '">' +
+        '<b>' + esc(p.question) + '</b>' + p.options.map(o => '<label style="display:block"><input type="radio" name="q"> ' + esc(o) + '</label>').join('') +
+        '<div class="chat-buttons"><a class="monaco-button secondary skip" role="button" tabindex="0">Skip</a>' +
+        '<a class="monaco-button allow" role="button" tabindex="0">Submit</a></div></div>';
+    }
+    const badge = p.risk === undefined && !p.loadingMs ? '' :
+      '<span class="tool-risk-badge ' + (p.loadingMs ? 'loading' : 'red') + '" aria-live="polite">' +
+      '<span class="tool-risk-icon" aria-hidden="true">⊗</span><span class="tool-risk-text">' +
+      esc(p.loadingMs ? 'Assessing risk…' : p.risk) + '</span>' +
+      '<span class="tool-risk-details-icon" tabindex="0" role="button" aria-label="Risk assessment details">ⓘ</span></span>';
+    const choices = (p.options || []).map(o => '<label style="display:block"><input type="radio" name="o"> ' + esc(o) + '</label>').join('');
+    return '<div class="chat-confirmation-widget-container" tabindex="0" aria-label="Chat Confirmation Dialog ' + esc(p.title) + ' Edit ' + esc(p.file) + '">' +
+      '<div class="chat-confirmation-widget2">' +
+        '<div class="chat-confirmation-widget-title"><div class="chat-title">' + esc(p.title) + '</div>' +
+          '<div class="chat-toolbar-container"><div class="chat-toolbar"><a class="action-label codicon codicon-close" role="button" tabindex="0" aria-label="Close">✕</a></div></div></div>' +
+        '<div class="monaco-scrollable-element chat-confirmation-widget-message-scrollable"><div class="chat-confirmation-widget-message"><div class="rendered-markdown">' +
+          '<p>Edit <a class="chat-inline-anchor-widget" role="button" tabindex="0" aria-label="' + esc(p.file) + '">' + esc(p.file) + '</a></p>' + choices +
+          '<div class="chat-inline-diff"><div role="button" tabindex="0" aria-expanded="false" aria-label="1 file changed">1 file changed +13 -2</div>' +
+          '<a class="codicon codicon-diff" role="button" tabindex="0" aria-label="Open Changes">⧉</a></div>' +
+        '</div></div></div>' + badge +
+        '<div class="chat-confirmation-widget-buttons"><div class="chat-buttons">' +
+          '<div class="monaco-button-dropdown"><a class="monaco-button monaco-text-button allow" role="button" tabindex="0">Allow Once</a>' +
+          '<div class="monaco-button-dropdown-separator"></div>' +
+          '<a class="monaco-button monaco-dropdown-button more" role="button" tabindex="0" aria-label="More Actions...">▾</a></div>' +
+          '<a class="monaco-button secondary skip" role="button" tabindex="0">Skip</a>' +
+        '</div></div>' +
+      '</div></div>';
+  }
+
+  function show(p) {
+    const slot = document.querySelector('.slot');
+    slot.innerHTML = cardHtml(p);
+    current = p.name.replace(/\s+/g, '-'); title();
+    const shown = performance.now();
+    let done = false;
+    const close = () => { slot.innerHTML = ''; current = ''; title(); };
+    if (p.loadingMs) setTimeout(() => {
+      const b = slot.querySelector('.tool-risk-badge');
+      if (!b) return;
+      b.className = 'tool-risk-badge red';
+      b.querySelector('.tool-risk-text').textContent = p.risk;
+    }, p.loadingMs);
+    slot.querySelector('.allow').onclick = () => {
+      if (done) return; done = true;
+      const s = (performance.now() - shown) / 1000;
+      if (p.expect !== 'accept') fail(p, 'was pressed but should have been left (' + s.toFixed(2) + 's)');
+      else if (p.minLat && s < p.minLat) fail(p, 'pressed too early: ' + s.toFixed(2) + 's');
+      else if (p.maxLat && s > p.maxLat) fail(p, 'pressed too late: ' + s.toFixed(2) + 's');
+      else pass(p, s.toFixed(2) + 's');
+      slot.querySelectorAll('[role=button]').forEach(b => b.onclick = () => fail(p, '"' + (b.getAttribute('aria-label') || b.textContent) + '" pressed after Allow'));
+      setTimeout(close, 1200);
+    };
+    slot.querySelectorAll('[role=button]:not(.allow)').forEach(b => {
+      if (!b.onclick) b.onclick = () => { if (!done) { done = true; fail(p, '"' + (b.getAttribute('aria-label') || b.textContent) + '" was pressed'); close(); } };
+    });
+    setTimeout(() => {
+      if (done) return; done = true;
+      if (p.expect === 'leave') pass(p, 'left for the user'); else fail(p, 'was not pressed');
+      close();
+    }, LEAVE_MS);
+  }
+
+  title();
+  PLAN.forEach((p, i) => setTimeout(() => show(p), Math.max(0, T0 + i * SLOT - Date.now())));
+  setTimeout(() => { finished = true; title(); }, Math.max(0, T0 + PLAN.length * SLOT - Date.now()));
+</script>
+</body>
+</html>
